@@ -75,6 +75,7 @@ from app.services.credit_service import get_credit_service
 from app.services.file_service import save_image_bytes, validate_image_upload
 from app.services.order_service import (
     ACCEPT_DESIGNATED_OTHER_DETAIL,
+    attach_booster_tag_briefs,
     attach_designated_booster_briefs,
     get_order_service,
 )
@@ -401,6 +402,8 @@ async def _enrich_order_response(db, response: OrderResponse, order, viewer: Use
     response.after_sale_pending = order.id in after_sale_ids
     await _apply_accept_window(db, [response], [order], viewer)
     await attach_designated_booster_briefs(db, [response])
+    # 接单打手标签（当前接单人 + 查看者自己的 my_claim）一次查询回填。
+    await attach_booster_tag_briefs(db, [response])
     # COS 模式下把附件/交付附件的 /uploads 路径改写成 7 天预签名 URL。
     # 与 brief 回填同一个收尾位置，保证每个响应路径只有一处改写钩子。
     return await sign_urls_in_payload(db, response)
@@ -457,6 +460,8 @@ async def _enrich_order_responses(
     await _apply_accept_window(db, responses, orders, viewer)
     # 整页一次 SELECT 回填指定接单人展示信息（绝不 N+1 查 user 表）。
     await attach_designated_booster_briefs(db, responses)
+    # 整页一次 SELECT 回填接单打手标签（同样禁止 N+1）。
+    await attach_booster_tag_briefs(db, responses)
     # COS 模式：整页所有附件/交付附件统一改写为预签名 URL（一次批量签名，
     # 与上面的 brief 回填同一收尾位置，列表路径只有这一处钩子）。
     return await sign_urls_in_payload(db, responses)

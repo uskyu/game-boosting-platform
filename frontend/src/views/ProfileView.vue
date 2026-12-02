@@ -1,8 +1,10 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 
+import BoosterTagBadge from '@/components/BoosterTagBadge.vue'
 import { useAuthStore } from '@/stores/auth'
+import { useBoosterTagsStore } from '@/stores/boosterTags'
 import { useWalletStore } from '@/stores/wallet'
 import { formatPrice } from '@/utils/display'
 import { getUserRoleMeta } from '@/utils/order'
@@ -11,6 +13,7 @@ const router = useRouter()
 
 const authStore = useAuthStore()
 const walletStore = useWalletStore()
+const boosterTagsStore = useBoosterTagsStore()
 
 const user = computed(() => authStore.user)
 const roleMeta = computed(() => getUserRoleMeta(user.value?.role || 'USER'))
@@ -52,6 +55,64 @@ const profileMessage = ref({ type: '', text: '' })
 const passwordMessage = ref({ type: '', text: '' })
 const savingProfile = ref(false)
 const changingPassword = ref(false)
+
+// 打手标签：一个用户最多绑定一个；不绑定不阻断接单。
+const selectedBoosterTagId = ref('')
+const boosterTagMessage = ref({ type: '', text: '' })
+const savingBoosterTag = ref(false)
+
+// 公开标签按 group_name 分组；空分组归入「未分组」，保持后端排序。
+const boosterTagGroups = computed(() => {
+  const groups = new Map()
+  for (const tag of boosterTagsStore.publicTags) {
+    const groupName = (tag.group_name || '').trim() || '未分组'
+    if (!groups.has(groupName)) groups.set(groupName, [])
+    groups.get(groupName).push(tag)
+  }
+  return [...groups.entries()].map(([name, tags]) => ({ name, tags }))
+})
+
+watch(
+  () => boosterTagsStore.myTag,
+  (tag) => {
+    selectedBoosterTagId.value = tag?.id != null ? String(tag.id) : ''
+  },
+)
+
+async function loadBoosterTags() {
+  boosterTagMessage.value = { type: '', text: '' }
+  const [publicResult, mineResult] = await Promise.all([
+    boosterTagsStore.fetchPublicTags(),
+    boosterTagsStore.fetchMyTag(),
+  ])
+  const error = publicResult.error || mineResult.error
+  if (error) {
+    boosterTagMessage.value = { type: 'error', text: error }
+  }
+}
+
+async function saveBoosterTag() {
+  boosterTagMessage.value = { type: '', text: '' }
+  savingBoosterTag.value = true
+  const tagId = selectedBoosterTagId.value === '' ? null : Number(selectedBoosterTagId.value)
+  const result = await boosterTagsStore.saveMyTag(tagId)
+  if (result.success) {
+    // 以服务端最新绑定为准（防止并发修改或后端归一化差异）。
+    await boosterTagsStore.fetchMyTag()
+    boosterTagMessage.value = {
+      type: 'success',
+      text: tagId == null ? '已清除打手标签' : '打手标签已保存',
+    }
+  } else {
+    boosterTagMessage.value = { type: 'error', text: result.error || '标签保存失败，请稍后重试' }
+  }
+  savingBoosterTag.value = false
+}
+
+async function clearBoosterTag() {
+  selectedBoosterTagId.value = ''
+  await saveBoosterTag()
+}
 
 function messageClass(type) {
   if (type === 'success') return 'message-success'
@@ -119,6 +180,7 @@ onMounted(async () => {
   walletStore.fetchWallet()
   if (user.value?.role !== 'ADMIN') {
     walletStore.fetchDepositOverview()
+    loadBoosterTags()
   }
 })
 </script>
@@ -209,6 +271,57 @@ onMounted(async () => {
               <textarea id="profile-bio" v-model="profileForm.bio" rows="4" class="input resize-none"></textarea>
             </div>
             <button class="btn-primary w-full py-3" :disabled="savingProfile">{{ savingProfile ? '保存中...' : '保存' }}</button>
+          </form>
+        </article>
+
+        <article v-if="user && user.role !== 'ADMIN'" class="surface-card p-6 sm:p-8">
+          <div class="flex items-center justify-between gap-4">
+            <h2 class="text-2xl font-semibold text-ink-1">打手标签</h2>
+            <span class="text-sm text-ink-3">可选</span>
+          </div>
+          <p class="mt-2 text-sm text-ink-2">绑定一次即可，接单时展示给发单方；未绑定不影响接单。</p>
+
+          <div v-if="boosterTagMessage.text" class="mt-4" :class="messageClass(boosterTagMessage.type)">{{ boosterTagMessage.text }}</div>
+
+          <div class="info-tile mt-5">
+            <p class="info-tile__label">当前标签</p>
+            <div class="mt-2 flex flex-wrap items-center gap-2">
+              <BoosterTagBadge v-if="boosterTagsStore.myTag" :tag="boosterTagsStore.myTag" />
+              <span v-else class="text-sm text-ink-3">未绑定标签（可选）</span>
+              <span v-if="boosterTagsStore.myTag?.group_name" class="text-xs text-ink-3">{{ boosterTagsStore.myTag.group_name }}</span>
+            </div>
+          </div>
+
+          <form class="mt-5 space-y-4" @submit.prevent="saveBoosterTag">
+            <div>
+              <label class="label" for="profile-booster-tag">选择标签</label>
+              <select
+                id="profile-booster-tag"
+                v-model="selectedBoosterTagId"
+                class="input"
+                :disabled="savingBoosterTag || boosterTagsStore.loading"
+              >
+                <option value="">不绑定</option>
+                <optgroup v-for="group in boosterTagGroups" :key="group.name" :label="group.name">
+                  <option v-for="tag in group.tags" :key="tag.id" :value="String(tag.id)">{{ tag.name }}</option>
+                </optgroup>
+              </select>
+              <p v-if="boosterTagsStore.loading" class="helper-text">标签加载中...</p>
+              <p v-else-if="!boosterTagsStore.publicTags.length" class="helper-text">暂无可选标签，请联系管理员创建。</p>
+            </div>
+            <div class="flex flex-wrap gap-3">
+              <button type="submit" class="btn-primary !px-5 !py-2.5" :disabled="savingBoosterTag || boosterTagsStore.loading">
+                {{ savingBoosterTag ? '保存中...' : '保存标签' }}
+              </button>
+              <button
+                type="button"
+                class="btn-secondary !px-5 !py-2.5"
+                :disabled="savingBoosterTag || !boosterTagsStore.myTag"
+                @click="clearBoosterTag"
+              >
+                清除标签
+              </button>
+            </div>
           </form>
         </article>
 

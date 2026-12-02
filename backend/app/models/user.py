@@ -197,6 +197,15 @@ class User(Base):
         nullable=False,
     )
 
+    # 打手标签（v1：一个用户最多一个标签，可选绑定，不阻断接单）。
+    # 不建 relationship：认证请求高频加载 User，避免 async lazy-load 与额外往返；
+    # 展示查询统一显式 join booster_tags 并按 is_active=true 过滤。
+    booster_tag_id: Mapped[int | None] = mapped_column(
+        ForeignKey("booster_tags.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
     reviewed_by_admin_id: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,

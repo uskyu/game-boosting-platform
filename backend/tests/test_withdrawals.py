@@ -42,6 +42,117 @@ async def _create_withdrawal(
     return resp
 
 
+async def test_withdrawal_channels_only_alipay_and_wechat(
+    client: AsyncClient, registered_user: dict
+):
+    """银行卡提现下线：渠道选项只返回支付宝/微信，不再下发 BANK。"""
+    resp = await client.get("/withdrawals/channels", headers=auth_header(registered_user))
+    assert resp.status_code == 200, resp.text
+    options = {item["channel"]: item for item in resp.json()["items"]}
+    assert set(options) == {"ALIPAY", "WECHAT"}
+    assert options["ALIPAY"]["label"] == "支付宝"
+    assert options["WECHAT"]["label"] == "微信"
+
+
+async def test_bank_withdrawal_rejected_without_side_effects(
+    client: AsyncClient, registered_user: dict, admin_user: dict
+):
+    """新建 BANK 提现被 400 拦下且不冻结资金；ALIPAY 照常创建。"""
+    user_id = registered_user["user"]["id"]
+    await _fund_wallet(client, admin_user, user_id, "100.00")
+
+    resp = await client.post(
+        "/withdrawals",
+        json={
+            "amount": "40.00",
+            "channel": "BANK",
+            "account_name": "张三",
+            "account_no": "6222020000000000000",
+        },
+        headers=auth_header(registered_user),
+    )
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"] == "银行卡提现已下线，请选择支付宝或微信"
+
+    # 没有冻结、没有提现记录，也没有冻结流水。
+    resp = await client.get("/wallet", headers=auth_header(registered_user))
+    wallet = resp.json()
+    assert Decimal(str(wallet["available_balance"])) == Decimal("100.00")
+    assert Decimal(str(wallet["frozen_balance"])) == Decimal("0.00")
+    resp = await client.get("/withdrawals/mine", headers=auth_header(registered_user))
+    assert resp.json()["total"] == 0
+    resp = await client.get("/wallet/transactions", headers=auth_header(registered_user))
+    assert [
+        tx for tx in resp.json()["items"] if tx["type"] == "WITHDRAWAL_FREEZE"
+    ] == []
+
+    # 支付宝不受影响（银行拒绝也没有消耗提现机会）。
+    resp = await _create_withdrawal(client, registered_user, "40.00")
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["channel"] == "ALIPAY"
+    resp = await client.get("/wallet", headers=auth_header(registered_user))
+    wallet = resp.json()
+    assert Decimal(str(wallet["available_balance"])) == Decimal("60.00")
+    assert Decimal(str(wallet["frozen_balance"])) == Decimal("40.00")
+
+
+async def test_historical_bank_withdrawal_can_still_be_reviewed_and_paid(
+    client: AsyncClient,
+    registered_user: dict,
+    admin_user: dict,
+    db_session: AsyncSession,
+):
+    """历史 BANK 提现单保留：后台可查、可审核通过、可标记打款。"""
+    user_id = registered_user["user"]["id"]
+    await _fund_wallet(client, admin_user, user_id, "100.00")
+    resp = await _create_withdrawal(client, registered_user, "40.00")
+    assert resp.status_code == 201
+    wid = resp.json()["id"]
+
+    # 模拟上线前创建的历史银行卡提现（资金已于申请时冻结）。
+    await db_session.execute(
+        text(
+            "UPDATE withdrawal_requests SET channel = 'BANK' WHERE id = :id"
+        ),
+        {"id": wid},
+    )
+    await db_session.commit()
+
+    resp = await client.get(
+        "/admin/withdrawals?channel=BANK", headers=auth_header(admin_user)
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["total"] == 1
+    assert data["items"][0]["id"] == wid
+    assert data["items"][0]["channel"] == "BANK"
+
+    resp = await client.get("/withdrawals/mine", headers=auth_header(registered_user))
+    assert resp.json()["items"][0]["channel"] == "BANK"
+
+    resp = await client.post(
+        f"/admin/withdrawals/{wid}/review",
+        json={"action": "approve"},
+        headers=auth_header(admin_user),
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "APPROVED"
+
+    resp = await client.post(
+        f"/admin/withdrawals/{wid}/mark-paid",
+        json={"payment_reference": "BANK-LEGACY-001"},
+        headers=auth_header(admin_user),
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["status"] == "PAID"
+
+    resp = await client.get("/wallet", headers=auth_header(registered_user))
+    wallet = resp.json()
+    assert Decimal(str(wallet["available_balance"])) == Decimal("60.00")
+    assert Decimal(str(wallet["frozen_balance"])) == Decimal("0.00")
+    assert Decimal(str(wallet["total_withdrawn"])) == Decimal("40.00")
+
+
 async def test_withdraw_insufficient_balance_rejected(
     client: AsyncClient, registered_user: dict
 ):

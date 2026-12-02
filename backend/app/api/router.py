@@ -59,6 +59,8 @@ from app.api.endpoints.admin_backup import router as admin_backup_router
 from app.api.endpoints.storage import router as storage_router
 # 通知音频自定义（四个槽位：来单/被接手/取消申请/聊天）
 from app.api.endpoints.admin_sounds import router as admin_sounds_router
+# 打手标签后台维护（公开列表在 site_router，个人绑定在 users_router）
+from app.api.endpoints.admin_booster_tags import router as admin_booster_tags_router
 # 图片直传（浏览器 -> COS 预签名 PUT + 落地提交）
 from app.api.endpoints.uploads import router as direct_uploads_router
 
@@ -99,6 +101,8 @@ api_router.include_router(storage_router)
 api_router.include_router(direct_uploads_router)
 # 通知音频自定义（上传/试听/静音/音量）
 api_router.include_router(admin_sounds_router)
+# 打手标签 CRUD（仅管理员）
+api_router.include_router(admin_booster_tags_router)
 api_router.include_router(admin_payment_router)
 api_router.include_router(admin_deposit_router)
 api_router.include_router(admin_service_fee_router)

@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { useChatStore } from '@/stores/chat'
+import BoosterTagBadge from '@/components/BoosterTagBadge.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAfterSalesStore, isPendingAfterSale } from '@/stores/afterSales'
 import { useOrdersStore } from '@/stores/orders'
@@ -818,7 +819,11 @@ onUnmounted(() => {
                     消息 {{ getOrderUnreadCount(order.id) }}
                   </span>
                 </div>
-                <p class="mt-2 truncate text-[13px] text-ink-3">{{ order.game_name }} · {{ formatShortDate(order.created_at) }} · #{{ order.id }}<template v-if="order.boss_contact"> · 老板ID {{ order.boss_contact }}</template><template v-if="getBoosterMetaText(order)"> · {{ getBoosterMetaText(order) }}</template></p>
+                <div class="mt-2 flex min-w-0 items-center gap-2">
+                  <p class="min-w-0 flex-1 truncate text-[13px] text-ink-3">{{ order.game_name }} · {{ formatShortDate(order.created_at) }} · #{{ order.id }}<template v-if="order.boss_contact"> · 老板ID {{ order.boss_contact }}</template><template v-if="getBoosterMetaText(order)"> · {{ getBoosterMetaText(order) }}</template></p>
+                  <!-- 打手标签：仅在卡片展示接单打手时并排展示，后端未下发时保持只有文字。 -->
+                  <BoosterTagBadge v-if="getBoosterMetaText(order) && order.booster_tag" :tag="order.booster_tag" class="shrink-0" />
+                </div>
               </div>
               <div class="flex shrink-0 gap-2">
                 <div class="info-tile info-tile--compact">

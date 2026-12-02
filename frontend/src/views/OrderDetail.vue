@@ -5,6 +5,7 @@ import { useRouter } from 'vue-router'
 import Lightbox from '@/components/Lightbox.vue'
 import AfterSaleStatusModal from '@/components/AfterSaleStatusModal.vue'
 import BlacklistConfirmModal from '@/components/BlacklistConfirmModal.vue'
+import BoosterTagBadge from '@/components/BoosterTagBadge.vue'
 import ChatFloatingWindow from '@/components/chat/ChatFloatingWindow.vue'
 import OrderDeliverModal from '@/components/OrderDeliverModal.vue'
 import OrderTimeline from '@/components/OrderTimeline.vue'
@@ -1786,6 +1787,7 @@ onUnmounted(() => {
                 :to="{ name: 'booster-profile', params: { id: order.booster_id } }"
                 class="text-primary underline-offset-4 hover:underline"
               >{{ order.booster.username }}</router-link>
+              <BoosterTagBadge v-if="order.booster_tag" :tag="order.booster_tag" />
               <!-- 快捷拉黑从「我的派单」列表移到订单概要的打手行：发单人在这里就能操作 -->
               <button
                 v-if="canBlacklistOrderBooster"
@@ -1907,9 +1909,10 @@ onUnmounted(() => {
         <div class="mt-4 space-y-3">
           <div v-for="claim in ownerClaims" :key="claim.id" class="info-tile flex flex-wrap items-center justify-between gap-3">
             <div class="min-w-0">
-              <p class="truncate text-sm font-medium text-ink-1">
-                {{ claimBoosterName(claim) }}
-                <span v-if="claim.is_first" class="ml-1 text-xs font-semibold text-primary">首抢</span>
+              <p class="flex flex-wrap items-center gap-1 text-sm font-medium text-ink-1">
+                <span class="truncate">{{ claimBoosterName(claim) }}</span>
+                <span v-if="claim.is_first" class="text-xs font-semibold text-primary">首抢</span>
+                <BoosterTagBadge v-if="claim.booster_tag" :tag="claim.booster_tag" />
               </p>
               <!-- 取消协商待处理摘要：这名额正在谈取消时，一眼看出谁在等谁 -->
               <p

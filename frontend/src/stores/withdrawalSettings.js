@@ -2,8 +2,8 @@ import { defineStore } from 'pinia'
 
 import api from '@/utils/api'
 
-// 未拉到设置时的默认口径：支付宝/微信都开着、银行卡恒开，避免后台没配过
-// 就把提现入口全禁掉；真正开关以接口返回为准。
+// 未拉到设置时的默认口径：支付宝/微信都开着，避免后台没配过
+// 就把提现入口全禁掉；真正开关以接口返回为准。银行卡已下线，不再作为用户可选渠道。
 const DEFAULT_SETTINGS = {
   alipay_enabled: true,
   wechat_enabled: true,
@@ -22,7 +22,7 @@ export const useWithdrawalSettingsStore = defineStore('withdrawalSettings', {
     channelsLoaded: false,
   }),
   getters: {
-    // 渠道开关：ALIPAY/WECHAT 看后台设置，BANK 恒开；都没数据时默认开
+    // 渠道开关：ALIPAY/WECHAT 看后台设置；BANK 已下线，返回 true 仅为历史提现单兼容
     isChannelEnabled:
       (state) =>
       (channel) => {

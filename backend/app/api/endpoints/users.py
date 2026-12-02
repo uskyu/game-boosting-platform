@@ -8,9 +8,15 @@ from sqlalchemy import select
 
 from app.api.deps import CurrentUser, DatabaseSession
 from app.models.booster_service import BoosterService
+from app.models.booster_tag import BoosterTag
 from app.models.user import BoosterApplicationStatus, User, UserRole
 from app.schemas.admin import BoosterApplicationResponse
 from app.schemas.booster_service import BoosterServiceResponse
+from app.schemas.booster_tag import (
+    BoosterTagBindRequest,
+    BoosterTagBrief,
+    MyBoosterTagResponse,
+)
 from app.schemas.user import BoosterProfileResponse
 from app.services import storage_service
 from app.services.credit_service import get_credit_service
@@ -41,6 +47,65 @@ def _map_application_response(user: User) -> BoosterApplicationResponse:
 @router.get("/me/booster-application", response_model=BoosterApplicationResponse)
 async def get_my_booster_application(current_user: CurrentUser) -> BoosterApplicationResponse:
     return _map_application_response(current_user)
+
+
+def _tag_brief(tag: BoosterTag | None) -> BoosterTagBrief | None:
+    return BoosterTagBrief.model_validate(tag) if tag is not None else None
+
+
+async def _get_active_tag(db, tag_id: int) -> BoosterTag | None:
+    result = await db.execute(
+        select(BoosterTag).where(
+            BoosterTag.id == tag_id,
+            BoosterTag.is_active.is_(True),
+        )
+    )
+    return result.scalar_one_or_none()
+
+
+@router.get(
+    "/me/booster-tag",
+    response_model=MyBoosterTagResponse,
+    summary="获取当前用户绑定的打手标签",
+)
+async def get_my_booster_tag(
+    db: DatabaseSession,
+    current_user: CurrentUser,
+) -> MyBoosterTagResponse:
+    """标签未绑定/已停用时返回 null，不阻断任何用户操作。"""
+    tag = (
+        await _get_active_tag(db, current_user.booster_tag_id)
+        if current_user.booster_tag_id is not None
+        else None
+    )
+    return MyBoosterTagResponse(tag=_tag_brief(tag))
+
+
+@router.put(
+    "/me/booster-tag",
+    response_model=MyBoosterTagResponse,
+    summary="绑定/解绑当前用户的打手标签",
+)
+async def update_my_booster_tag(
+    payload: BoosterTagBindRequest,
+    db: DatabaseSession,
+    current_user: CurrentUser,
+) -> MyBoosterTagResponse:
+    """tag_id=null 解绑；标签不存在或已停用返回 400。"""
+    if payload.tag_id is None:
+        current_user.booster_tag_id = None
+        await db.flush()
+        return MyBoosterTagResponse(tag=None)
+
+    tag = await _get_active_tag(db, payload.tag_id)
+    if tag is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="标签不存在或已停用",
+        )
+    current_user.booster_tag_id = tag.id
+    await db.flush()
+    return MyBoosterTagResponse(tag=_tag_brief(tag))
 
 
 @router.post("/booster-application", response_model=BoosterApplicationResponse)

@@ -1448,6 +1448,9 @@ class WalletService:
                 detail="提现金额必须为整数（元）",
             )
 
+        # 渠道校验：银行卡已下线一律拒绝；被后台关闭的在线渠道同样不允许新增。
+        await ensure_channel_enabled(self._db, channel)
+
         wallet = await self.get_or_create_wallet(user.id)
 
         # 锁住该用户的钱包行：同一用户的并发提交会被串行化，第二个请求等第一个
@@ -1470,9 +1473,6 @@ class WalletService:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="扣除手续费后到账金额过低，请调整提现金额",
             )
-
-        # 渠道开关校验：被后台关闭的支付宝/微信渠道不允许新增提现（BANK 不受限）。
-        await ensure_channel_enabled(self._db, channel)
 
         # 售后处理中（PENDING）的打手禁止提现：等平台裁定结案后再试。
         # 延迟导入：售后结算未来要在 after_sale_service 里调用钱包原语，

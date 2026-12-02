@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import BoosterTagBadge from '@/components/BoosterTagBadge.vue'
 import api from '@/utils/api'
 import { formatDateTime } from '@/utils/display'
 
@@ -97,6 +98,8 @@ onMounted(fetchProfile)
                 <span :class="['tag', levelMeta.bg, levelMeta.color]">
                   {{ levelMeta.label }}
                 </span>
+                <!-- 打手标签由后端可选下发：老响应没有该字段时静默隐藏。 -->
+                <BoosterTagBadge v-if="booster.booster_tag" :tag="booster.booster_tag" />
                 <span class="text-sm text-ink-2">信誉分 {{ booster.credit_score }}</span>
                 <span v-if="booster.avg_rating > 0" class="text-sm text-warning">
                   {{ starsDisplay(Math.round(booster.avg_rating)) }} {{ booster.avg_rating.toFixed(1) }}

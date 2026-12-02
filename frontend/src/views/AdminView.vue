@@ -25,6 +25,7 @@ import AdminDepositSettings from '@/components/admin/AdminDepositSettings.vue'
 import AdminDepositLedger from '@/components/admin/AdminDepositLedger.vue'
 import AdminAnnouncements from '@/components/admin/AdminAnnouncements.vue'
 import AdminPublishApplications from '@/components/admin/AdminPublishApplications.vue'
+import AdminBoosterTags from '@/components/admin/AdminBoosterTags.vue'
 import Lightbox from '@/components/Lightbox.vue'
 import { useOrdersStore } from '@/stores/orders'
 import { useGamesStore } from '@/stores/games'
@@ -67,7 +68,7 @@ const walletStore = useWalletStore()
 const afterSalesStore = useAfterSalesStore()
 const withdrawalPayoutStore = useWithdrawalPayoutStore()
 
-const TAB_KEYS = ['dashboard', 'orders', 'order-analytics', 'withdrawals', 'afterSales', 'wallet-adjust', 'games', 'users', 'site', 'sounds', 'storage', 'payment', 'recharges', 'service-fee', 'withdrawal-rule', 'withdrawal-category', 'payout-batches', 'deposit', 'depositLedger', 'announcements', 'publishRequests']
+const TAB_KEYS = ['dashboard', 'orders', 'order-analytics', 'withdrawals', 'afterSales', 'wallet-adjust', 'games', 'users', 'site', 'sounds', 'storage', 'payment', 'recharges', 'service-fee', 'withdrawal-rule', 'withdrawal-category', 'payout-batches', 'deposit', 'depositLedger', 'announcements', 'publishRequests', 'boosterTags']
 
 function normalizeTab(tab) {
   const value = Array.isArray(tab) ? tab[0] : tab
@@ -102,7 +103,7 @@ const message = ref({ type: '', text: '' })
 const submittingKey = ref('')
 
 const withdrawalStatus = ref('PENDING')
-// 提现分类（渠道）筛选：支付宝 / 微信 / 银行卡
+// 提现分类（渠道）筛选：支付宝 / 微信 / 银行卡（历史）
 const withdrawalChannel = ref('ALIPAY')
 // 勾选加入打款批次的提现单 id（仅待审核 / 待打款可勾选；按勾选顺序排列）
 const selectedWithdrawalIds = ref([])
@@ -215,11 +216,11 @@ async function fetchWithdrawals(page = 1) {
   selectablePreview.value = preview.success ? preview.data : null
 }
 
-// 提现分类胶囊：银行卡保留可审核，只是不能批量打款
+// 提现分类胶囊：银行卡渠道已下线，分类仅保留用于处理历史提现单（可审核 / 标记已打款），不参与批量打款
 const withdrawalChannelPills = [
   { value: 'ALIPAY', label: '支付宝分类' },
   { value: 'WECHAT', label: '微信分类' },
-  { value: 'BANK', label: '银行卡分类' },
+  { value: 'BANK', label: '银行卡（历史）' },
 ]
 
 function changeWithdrawalChannel(channel) {
@@ -1269,6 +1270,7 @@ onMounted(async () => {
           <button v-if="isAdmin" type="button" :class="activeTab === 'depositLedger' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'depositLedger'">保证金流水</button>
           <button v-if="isAdmin" type="button" :class="activeTab === 'announcements' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'announcements'">公告管理</button>
           <button v-if="isAdmin" type="button" :class="activeTab === 'publishRequests' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'publishRequests'">发单申请</button>
+          <button v-if="isAdmin" type="button" :class="activeTab === 'boosterTags' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'boosterTags'">标签管理</button>
         </nav>
         <button class="btn-secondary shrink-0 !px-4 !py-2" @click="refreshDashboard">刷新</button>
       </div>
@@ -1290,6 +1292,7 @@ onMounted(async () => {
     <AdminDepositLedger v-else-if="activeTab === 'depositLedger'" />
     <AdminAnnouncements v-else-if="activeTab === 'announcements'" />
     <AdminPublishApplications v-else-if="activeTab === 'publishRequests'" />
+    <AdminBoosterTags v-else-if="activeTab === 'boosterTags'" />
 
     <section v-else-if="activeTab === 'orders'" class="surface-card admin-orders-panel">
       <div class="admin-orders-heading">
@@ -1407,7 +1410,7 @@ onMounted(async () => {
         </div>
       </div>
 
-      <!-- 提现分类胶囊：银行卡分类保留（可正常审核 / 标记已打款），只是不参与批量打款 -->
+      <!-- 提现分类胶囊：银行卡渠道已下线，分类保留用于审核 / 标记历史提现单，不参与批量打款 -->
       <div class="mt-4 flex flex-wrap items-center gap-2">
         <button
           v-for="channel in withdrawalChannelPills"
@@ -1436,6 +1439,10 @@ onMounted(async () => {
           />
           全选本页
         </label>
+      </div>
+
+      <div v-if="withdrawalChannel === 'BANK'" class="message-info mt-3">
+        银行卡渠道已下线，仅处理历史提现单。
       </div>
 
       <!-- 勾选提现单 → 打包成打款批次；没有勾选但当前筛选命中可勾选单时，仍展示全选入口 -->

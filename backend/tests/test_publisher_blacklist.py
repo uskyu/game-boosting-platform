@@ -1,12 +1,13 @@
 """发单人黑名单：接口契约、接单拦截、列表/详情标记与通知过滤。
 
-口径（2026-11-11 冻结）：
-- 平表账号级黑名单，只影响「接该发单人的单」，大厅/详情仍可见；
+口径（2026-12 调整）：
+- 平表账号级黑名单，影响「接该发单人的单」：被拉黑用户的大厅列表/摘要
+  不再展示该发单人的订单；订单详情仍可打开并标记 accept_blocked；
 - lookup 只做用户名/登录邮箱完全匹配，最多返回 1 人，不回显邮箱；
 - 被拉黑接单返回 403，文案固定「你已被该发布人拉黑，无法接此单」。
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 
 import pytest
@@ -466,15 +467,8 @@ async def test_list_and_detail_mark_accept_blocked(
     hall = await client.get("/orders/", params={"page_size": 50}, headers=headers)
     assert hall.status_code == 200, hall.text
     items = {item["id"]: item for item in hall.json()["items"]}
-    # 被拉黑用户仍能看到该发单人的订单（只限制接单，不限制查看）
-    assert order_a["id"] in items
-
-    blocked_item = items[order_a["id"]]
-    assert blocked_item["accept_blocked"] is True
-    assert blocked_item["accept_blocked_reason"] == ACCEPT_BLOCKED_DETAIL
-    assert blocked_item["accept_wait_seconds"] is None
-    assert blocked_item["accept_available_at"] is None
-    assert blocked_item["accept_window_pending"] is False
+    # 拉黑后大厅列表直接隐藏该发单人的订单；其他发单人的订单不受影响。
+    assert order_a["id"] not in items
 
     other_item = items[order_d["id"]]
     assert other_item["accept_blocked"] is False
@@ -550,17 +544,102 @@ async def test_new_order_notifications_exclude_blacklisted(
     assert blocked["user"]["id"] not in notifications
 
 
-async def test_blacklisted_user_still_visible_in_hall(
+def _parse_dt(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed
+
+
+async def _hall_ids(client: AsyncClient, user: dict) -> set[int]:
+    resp = await client.get(
+        "/orders/", params={"page_size": 50}, headers=auth_header(user)
+    )
+    assert resp.status_code == 200, resp.text
+    return {item["id"] for item in resp.json()["items"]}
+
+
+async def test_blacklisted_order_hidden_from_public_hall(
     client: AsyncClient, admin_user: dict, make_captcha
 ):
-    """契约明确：不改 build_hall_visibility_scope，被拉黑用户仍能看到订单。"""
+    """拉黑后订单从大厅消失，解除拉黑后重新出现。"""
     publisher = await _register(client, make_captcha, "hall.pub@example.com", "HallPub")
     booster = await _register(client, make_captcha, "hall.b@example.com", "HallB")
     await _fund(client, admin_user, publisher, "200.00")
     order = await _create_order(client, publisher)
-    await _add_blacklist(client, publisher, booster["user"]["id"])
 
-    hall = await client.get(
-        "/orders/", params={"page_size": 50}, headers=auth_header(booster)
+    assert order["id"] in await _hall_ids(client, booster)
+    await _add_blacklist(client, publisher, booster["user"]["id"])
+    assert order["id"] not in await _hall_ids(client, booster)
+
+    resp = await client.delete(
+        f"/blacklist/{booster['user']['id']}", headers=auth_header(publisher)
     )
-    assert order["id"] in {item["id"] for item in hall.json()["items"]}
+    assert resp.status_code == 204
+    assert order["id"] in await _hall_ids(client, booster)
+
+
+async def test_blacklisted_order_hidden_from_hall_digest(
+    client: AsyncClient, admin_user: dict, make_captcha
+):
+    """摘要与列表同口径：被拉黑用户的 count/earliest_deadline 不含该订单，
+    其他用户仍包含；详情仍可打开（accept_blocked 语义不变）。"""
+    publisher = await _register(client, make_captcha, "dig.pub@example.com", "DigPub")
+    blocked = await _register(client, make_captcha, "dig.blocked@example.com", "DigBlocked")
+    allowed = await _register(client, make_captcha, "dig.allowed@example.com", "DigAllowed")
+    await _fund(client, admin_user, publisher, "200.00")
+    order = await _create_order(client, publisher)
+
+    deadline = (datetime.now(timezone.utc) + timedelta(days=1)).replace(microsecond=0)
+    resp = await client.put(
+        f"/orders/{order['id']}",
+        json={"deadline": deadline.isoformat()},
+        headers=auth_header(publisher),
+    )
+    assert resp.status_code == 200, resp.text
+
+    async def _digest(user: dict) -> dict:
+        resp = await client.get("/orders/hall-digest", headers=auth_header(user))
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    # 拉黑前：两人都能看到这张单。
+    for viewer in (blocked, allowed):
+        data = await _digest(viewer)
+        assert data["count"] == 1
+        assert data["pending_count"] == 1
+        assert _parse_dt(data["earliest_deadline"]) == deadline
+
+    assert (
+        await _add_blacklist(client, publisher, blocked["user"]["id"])
+    ).status_code == 200
+
+    # 被拉黑用户：列表/摘要均不包含该订单，顶部「待接单」统计也不能再算它。
+    assert order["id"] not in await _hall_ids(client, blocked)
+    blocked_digest = await _digest(blocked)
+    assert blocked_digest["count"] == 0
+    assert blocked_digest["pending_count"] == 0
+    assert blocked_digest["earliest_deadline"] is None
+
+    # 未拉黑用户：列表/摘要保持可见。
+    assert order["id"] in await _hall_ids(client, allowed)
+    allowed_digest = await _digest(allowed)
+    assert allowed_digest["count"] == 1
+    assert allowed_digest["pending_count"] == 1
+    assert _parse_dt(allowed_digest["earliest_deadline"]) == deadline
+
+    # 详情仍可访问，并保持可接单被拦截的标记。
+    detail = await client.get(f"/orders/{order['id']}", headers=auth_header(blocked))
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["accept_blocked"] is True
+    assert detail.json()["accept_blocked_reason"] == ACCEPT_BLOCKED_DETAIL
+
+    # 解除拉黑后恢复可见。
+    resp = await client.delete(
+        f"/blacklist/{blocked['user']['id']}", headers=auth_header(publisher)
+    )
+    assert resp.status_code == 204
+    assert order["id"] in await _hall_ids(client, blocked)
+    restored = await _digest(blocked)
+    assert restored["count"] == 1
+    assert _parse_dt(restored["earliest_deadline"]) == deadline

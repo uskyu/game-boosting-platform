@@ -284,9 +284,12 @@ const formErrors = ref({})
 const withdrawMessage = ref({ type: '', text: '' })
 const submittingWithdrawal = ref(false)
 
-// 渠道开关：后台关闭的渠道在表单里禁用并标注（BANK 恒开），提交时服务端还会再拦一次
+// 用户端只开放支付宝 / 微信；银行卡渠道已下线，仅历史提现记录仍用 BANK 标签展示
+const USER_WITHDRAWAL_CHANNELS = WITHDRAWAL_CHANNELS.filter((channel) => channel.value !== 'BANK')
+
+// 渠道开关：后台关闭的渠道在表单里禁用并标注，提交时服务端还会再拦一次
 const channelOptions = computed(() =>
-  WITHDRAWAL_CHANNELS.map((channel) => {
+  USER_WITHDRAWAL_CHANNELS.map((channel) => {
     const enabled = withdrawalSettings.isChannelEnabled(channel.value)
     return {
       value: channel.value,
@@ -294,6 +297,17 @@ const channelOptions = computed(() =>
       enabled,
     }
   })
+)
+
+// 历史状态 / 缓存的表单值若指向已下线的 BANK，回退到支付宝
+watch(
+  channelOptions,
+  (options) => {
+    if (!options.some((item) => item.value === withdrawForm.value.channel)) {
+      withdrawForm.value.channel = options[0]?.value || 'ALIPAY'
+    }
+  },
+  { immediate: true }
 )
 
 // 当前选中的渠道被后台关掉时（设置变更 / 缓存过期）在表单内提示更换
@@ -309,7 +323,7 @@ const qrcodeError = ref('')
 const QRCODE_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 const QRCODE_MAX_SIZE = 10 * 1024 * 1024
 
-// BANK 渠道隐藏上传控件；切换渠道保留已传二维码，仅按渠道显隐
+// 仅支付宝 / 微信渠道显示上传控件；切换渠道保留已传二维码，仅按渠道显隐
 const showQrcodeUpload = computed(() => ['ALIPAY', 'WECHAT'].includes(withdrawForm.value.channel))
 
 async function handleQrcodeChange(event) {
@@ -897,7 +911,7 @@ onUnmounted(() => {
             type="text"
             class="input"
             :class="{ 'input-error': formErrors.account_no }"
-            :placeholder="withdrawForm.channel === 'BANK' ? '银行卡号' : '支付宝 / 微信账号'"
+            placeholder="支付宝 / 微信账号"
           />
           <p v-if="formErrors.account_no" class="mt-2 text-xs text-danger">{{ formErrors.account_no }}</p>
         </div>

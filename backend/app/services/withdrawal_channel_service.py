@@ -9,6 +9,10 @@
 后端的 create_withdrawal 会用 ensure_channel_enabled 拦下新增申请
 （进行中/已发放的旧提现不受影响）。
 
+银行卡提现已整体下线：get_channel_options 不再下发 BANK 选项，新建 BANK
+提现一律 400 拦截；历史 BANK 提现单仍由后台正常查询、审核与打款，因此
+CHANNEL_LABELS 保留「银行卡」标签供历史单展示。
+
 开关修改即时生效、不烙盘：每次请求现读设置现算。
 
 注意：本模块绝不 import wallet_service（wallet_service 反过来依赖本模块做
@@ -28,14 +32,14 @@ __all__ = [
     "get_or_create_withdrawal_channel_settings",
 ]
 
-# 前端选项与错误文案用的中文标签。
+# 前端选项与错误文案用的中文标签。BANK 仅用于历史提现单展示与后台处理。
 CHANNEL_LABELS = {
     "ALIPAY": "支付宝",
     "WECHAT": "微信",
     "BANK": "银行卡",
 }
 
-# 仅这两种渠道受后台开关控制；BANK 与未知渠道不在校验范围内。
+# 当前在线渠道（受后台开关控制）；BANK 已下线，不再接受新建申请。
 _SWITCHABLE_CHANNELS = ("ALIPAY", "WECHAT")
 
 
@@ -60,12 +64,17 @@ async def get_or_create_withdrawal_channel_settings(
 
 
 async def ensure_channel_enabled(db: AsyncSession, channel: str) -> None:
-    """渠道被后台关闭时拒绝新增提现（400）。
+    """校验渠道是否允许新建提现（400）。
 
     ``channel`` 接受 WithdrawalChannel 枚举或其字符串值（str-enum 与字符串
-    的比较/查表等价）。BANK 不在开关控制内、未知渠道同样放行，二者直接返回。
+    的比较/查表等价）。BANK 已下线，新建申请一律拒绝；未知渠道同样放行。
     """
     normalized = getattr(channel, "value", channel)
+    if normalized == "BANK":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="银行卡提现已下线，请选择支付宝或微信",
+        )
     if normalized not in _SWITCHABLE_CHANNELS:
         return
     setting = await get_or_create_withdrawal_channel_settings(db)
@@ -92,11 +101,5 @@ async def get_channel_options(db: AsyncSession) -> list[dict]:
             "channel": "WECHAT",
             "label": CHANNEL_LABELS["WECHAT"],
             "enabled": bool(setting.wechat_enabled),
-        },
-        # BANK 不在后台开关控制之内，始终开放。
-        {
-            "channel": "BANK",
-            "label": CHANNEL_LABELS["BANK"],
-            "enabled": True,
         },
     ]

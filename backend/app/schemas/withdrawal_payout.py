@@ -19,9 +19,9 @@ from app.schemas.serializers import serialize_datetime_utc
 class WithdrawalChannelOptionResponse(BaseModel):
     """单个提现渠道选项。"""
 
-    channel: str = Field(description="渠道标识：ALIPAY / WECHAT / BANK")
+    channel: str = Field(description="渠道标识：ALIPAY / WECHAT（BANK 已下线，不再下发）")
     label: str = Field(description="渠道中文名")
-    enabled: bool = Field(description="当前是否开放（BANK 始终为 True）")
+    enabled: bool = Field(description="当前是否开放")
 
 
 class WithdrawalChannelOptionsResponse(BaseModel):

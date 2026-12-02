@@ -20,6 +20,7 @@ from app.core.product_time import product_day_bounds
 from app.core.security import encrypt_text, escape_like
 from app.core.title_rules import apply_title_replacements, normalize_rules
 from app.models.booster_service import BoosterService
+from app.models.booster_tag import BoosterTag
 from app.models.deposit import (
     SETTLEMENT_MODE_AFTER_APPROVAL,
     SETTLEMENT_MODE_AFTER_DELIVERY,
@@ -42,6 +43,7 @@ from app.models.publisher_blacklist import PublisherBlacklist
 from app.models.user import User, UserRole
 from app.models.wallet import Wallet, WalletTransaction, WalletTransactionType
 from app.schemas.booster_service import BoosterServiceOrderCreate
+from app.schemas.booster_tag import BoosterTagBrief
 from app.schemas.order import DesignatedBoosterBrief, OrderCreate, OrderUpdate
 from app.services.ai_service import LLMService
 from app.services import platform_income_service
@@ -101,6 +103,70 @@ async def attach_designated_booster_briefs(
         if designated_id is None:
             continue
         response.designated_booster = briefs.get(int(designated_id))
+    return responses
+
+
+async def attach_booster_tag_briefs(
+    db: AsyncSession,
+    responses: list[Any],
+) -> list[Any]:
+    """按页批量回填接单打手标签（一次 SELECT，零 N+1）。
+
+    只读取启用中的标签；未绑定、标签停用或已删除时字段保持 None。
+    同时覆盖 ``response.booster_tag``（订单当前接单人）与
+    ``response.my_claim.booster_tag``（当前查看者自己的名额）。调用方可用同一
+    helper 处理单个响应（传 ``[response]``）。
+    """
+    if not responses:
+        return responses
+    booster_ids: set[int] = set()
+    for response in responses:
+        booster_id = getattr(response, "booster_id", None)
+        if booster_id is not None:
+            booster_ids.add(int(booster_id))
+        my_claim = getattr(response, "my_claim", None)
+        claim_booster_id = getattr(my_claim, "booster_id", None)
+        if claim_booster_id is not None:
+            booster_ids.add(int(claim_booster_id))
+    if not booster_ids:
+        return responses
+
+    result = await db.execute(
+        select(
+            User.id,
+            BoosterTag.id,
+            BoosterTag.name,
+            BoosterTag.color,
+            BoosterTag.group_name,
+        )
+        .join(BoosterTag, User.booster_tag_id == BoosterTag.id)
+        .where(
+            User.id.in_(booster_ids),
+            BoosterTag.is_active.is_(True),
+        )
+    )
+    briefs = {
+        int(user_id): BoosterTagBrief(
+            id=int(tag_id),
+            name=tag_name,
+            color=tag_color,
+            group_name=tag_group_name,
+        )
+        for user_id, tag_id, tag_name, tag_color, tag_group_name in result.all()
+    }
+    for response in responses:
+        booster_id = getattr(response, "booster_id", None)
+        response.booster_tag = (
+            briefs.get(int(booster_id)) if booster_id is not None else None
+        )
+        my_claim = getattr(response, "my_claim", None)
+        claim_booster_id = getattr(my_claim, "booster_id", None)
+        if my_claim is not None:
+            my_claim.booster_tag = (
+                briefs.get(int(claim_booster_id))
+                if claim_booster_id is not None
+                else None
+            )
     return responses
 
 
@@ -174,6 +240,10 @@ def build_public_hall_scope(user: User):
     与 ``build_hall_visibility_scope`` 不同，本函数**不对管理员特判**：管理员
     浏览公开大厅时同样只看可抢订单（否则管理员的大厅也会被历史单填满）。
     管理员的全量订单视图由后台派单管理（``GET /admin/orders``）提供。
+
+    发单人黑名单：查看者被订单发布人拉黑时，该发单人的订单不进大厅列表/摘要
+    （详情仍可打开并标记 accept_blocked，接单接口仍拒绝）。拉黑对管理员同样
+    生效；后台派单管理不受影响。
     """
     now = datetime.now(timezone.utc)
     return (
@@ -186,6 +256,13 @@ def build_public_hall_scope(user: User):
         & (
             Order.designated_booster_id.is_(None)
             | (Order.designated_booster_id == user.id)
+        )
+        # 被发单人拉黑的用户不在大厅看到该发单人的订单。
+        & ~exists(
+            select(PublisherBlacklist.id).where(
+                PublisherBlacklist.publisher_id == Order.user_id,
+                PublisherBlacklist.blocked_user_id == user.id,
+            )
         )
     )
 
@@ -1099,9 +1176,10 @@ class OrderService:
             Order.claimed_count < Order.max_claims,
         )
         if not is_admin:
-            scope = build_hall_visibility_scope(user)
-            if scope is not None:
-                pending_query = pending_query.where(scope)
+            # 待接单必须与大厅列表同口径：只算当前用户真正能抢的单。
+            # 被发单人拉黑、指定给别人的订单不能算进来，否则列表为空但
+            # 顶部统计显示「待接单 1」（2026-12-02 本地验收发现）。
+            pending_query = pending_query.where(build_public_hall_scope(user))
         pending_count = int((await self._db.execute(pending_query)).scalar() or 0)
 
         # ── 第 2 条：名额三条口径一次聚合 ──────────────────────────────
@@ -1747,6 +1825,7 @@ class OrderService:
         booster_email: str | None = None,
         booster_deposit_balance: Decimal | None = None,
         booster_compensation_available: Decimal | None = None,
+        booster_tag: BoosterTagBrief | None = None,
         order: Order | None = None,
     ) -> dict[str, Any]:
         """Serialize a claim into the public API contract shape.
@@ -1795,6 +1874,7 @@ class OrderService:
             "is_first": order_booster_id == claim.booster_id,
             "booster_deposit_balance": booster_deposit_balance,
             "booster_compensation_available": booster_compensation_available,
+            "booster_tag": booster_tag,
             "settlement_paused": bool(claim.settlement_paused),
         }
 
@@ -2037,8 +2117,24 @@ class OrderService:
             )
 
         rows = await self._db.execute(
-            select(OrderClaim, User.username, User.email)
+            select(
+                OrderClaim,
+                User.username,
+                User.email,
+                BoosterTag.id,
+                BoosterTag.name,
+                BoosterTag.color,
+                BoosterTag.group_name,
+            )
             .join(User, OrderClaim.booster_id == User.id)
+            # 只展示启用标签：停用标签仍保留用户绑定，但这里视同未绑定。
+            .outerjoin(
+                BoosterTag,
+                and_(
+                    User.booster_tag_id == BoosterTag.id,
+                    BoosterTag.is_active.is_(True),
+                ),
+            )
             .where(OrderClaim.order_id == order_id)
             .order_by(OrderClaim.created_at.asc(), OrderClaim.id.asc())
         )
@@ -2046,7 +2142,7 @@ class OrderService:
         # 报名打手的钱包：一条 IN 查询批量取（禁止 N+1），供发单员在
         # 「申请取消」弹窗里计算可扣款上限与保证金总额。
         wallet_by_booster: dict[int, Wallet] = {}
-        booster_ids = sorted({claim.booster_id for claim, _username, _email in claim_rows})
+        booster_ids = sorted({row[0].booster_id for row in claim_rows})
         if booster_ids:
             wallet_rows = await self._db.execute(
                 select(Wallet).where(Wallet.user_id.in_(booster_ids))
@@ -2076,13 +2172,31 @@ class OrderService:
             else {}
         )
         claims: list[dict[str, Any]] = []
-        for claim, username, email in claim_rows:
+        for (
+            claim,
+            username,
+            email,
+            tag_id,
+            tag_name,
+            tag_color,
+            tag_group_name,
+        ) in claim_rows:
             item = self._serialize_claim(
                 claim,
                 order_booster_id=order_booster_id,
                 order_status=order.status,
                 booster_nickname=username,
                 booster_email=email,
+                booster_tag=(
+                    BoosterTagBrief(
+                        id=int(tag_id),
+                        name=tag_name,
+                        color=tag_color,
+                        group_name=tag_group_name,
+                    )
+                    if tag_id is not None
+                    else None
+                ),
                 order=order,
             )
             wallet = wallet_by_booster.get(claim.booster_id)

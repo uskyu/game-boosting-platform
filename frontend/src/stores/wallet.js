@@ -10,6 +10,8 @@ import api from '@/utils/api'
 
 // ── Display metadata shared by wallet views ──
 
+// BANK 已从用户端提现渠道下线，保留此标签仅用于历史提现单和后台展示，
+// 不要删除，否则历史 BANK 记录会显示英文枚举值。
 export const WITHDRAWAL_CHANNELS = [
   { value: 'ALIPAY', label: '支付宝' },
   { value: 'WECHAT', label: '微信' },

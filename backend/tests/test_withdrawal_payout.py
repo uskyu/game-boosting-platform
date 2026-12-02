@@ -20,7 +20,7 @@ from urllib.parse import quote
 import xlrd
 import xlwt
 from httpx import AsyncClient
-from sqlalchemy import insert, select
+from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.product_time import product_local_date
@@ -476,7 +476,8 @@ async def test_disabled_wechat_blocks_new_withdrawals_only(
     admin_user: dict,
     make_captcha,
 ):
-    """关闭微信提现后：新微信申请 400，支付宝/银行卡照常；已存在的微信提现仍可审核。"""
+    """关闭微信提现后：新微信申请 400，支付宝照常，银行卡因已下线被拒；
+    已存在的微信提现仍可审核。"""
     # 先制造两笔微信提现（关闭前申请）
     old_a, wid_a = await _make_withdrawal(
         client,
@@ -520,7 +521,7 @@ async def test_disabled_wechat_blocks_new_withdrawals_only(
     assert blocked.status_code == 400, blocked.text
     assert "微信提现暂未开放" in blocked.json()["detail"], blocked.text
 
-    # 支付宝 / 银行卡不受影响
+    # 支付宝不受微信开关影响
     _, alipay = await _make_withdrawal(
         client,
         admin_user,
@@ -531,7 +532,8 @@ async def test_disabled_wechat_blocks_new_withdrawals_only(
         channel="ALIPAY",
     )
     assert alipay["status"] == "PENDING"
-    _, bank = await _make_withdrawal(
+    # 银行卡已下线：与后台开关无关，新建一律 400
+    _, bank = await _apply_for_withdrawal(
         client,
         admin_user,
         make_captcha,
@@ -540,7 +542,8 @@ async def test_disabled_wechat_blocks_new_withdrawals_only(
         amount=32,
         channel="BANK",
     )
-    assert bank["status"] == "PENDING"
+    assert bank.status_code == 400, bank.text
+    assert bank.json()["detail"] == "银行卡提现已下线，请选择支付宝或微信"
 
     # 关闭前申请的微信提现：审核通过 / 驳回都仍然可用
     approved = await _approve(client, admin_user, wid_a["id"])
@@ -562,14 +565,13 @@ async def test_disabled_wechat_blocks_new_withdrawals_only(
 async def test_withdrawal_channels_endpoint_flags(
     client: AsyncClient, registered_user: dict, admin_user: dict
 ):
-    """普通用户读渠道选项：标记随后台开关变化，BANK 恒为开放。"""
+    """普通用户读渠道选项：只返回支付宝/微信，标记随后台开关变化。"""
     resp = await client.get("/withdrawals/channels", headers=auth_header(registered_user))
     assert resp.status_code == 200, resp.text
     options = {item["channel"]: item for item in resp.json()["items"]}
-    assert set(options) == {"ALIPAY", "WECHAT", "BANK"}
+    assert set(options) == {"ALIPAY", "WECHAT"}
     assert options["ALIPAY"]["enabled"] is True
     assert options["WECHAT"]["enabled"] is True
-    assert options["BANK"]["enabled"] is True, "银行卡不受开关控制，始终开放"
     assert options["ALIPAY"]["label"] == "支付宝"
 
     resp = await client.put(
@@ -581,9 +583,9 @@ async def test_withdrawal_channels_endpoint_flags(
 
     resp = await client.get("/withdrawals/channels", headers=auth_header(registered_user))
     options = {item["channel"]: item for item in resp.json()["items"]}
+    assert set(options) == {"ALIPAY", "WECHAT"}
     assert options["ALIPAY"]["enabled"] is True
     assert options["WECHAT"]["enabled"] is False
-    assert options["BANK"]["enabled"] is True
 
 
 # =============================================================================
@@ -877,9 +879,12 @@ async def test_create_payout_batch_rejects_empty_and_oversized_ids(
 
 
 async def test_admin_withdrawal_list_channel_filter(
-    client: AsyncClient, admin_user: dict, make_captcha
+    client: AsyncClient, admin_user: dict, make_captcha, db_session: AsyncSession
 ):
-    """channel 筛选只返回对应渠道；不带参数返回全部；与 status 组合仍然生效。"""
+    """channel 筛选只返回对应渠道；不带参数返回全部；与 status 组合仍然生效。
+
+    BANK 历史单（上线前创建）必须仍能在后台按渠道查到。
+    """
     _, alipay = await _make_withdrawal(
         client,
         admin_user,
@@ -905,8 +910,15 @@ async def test_admin_withdrawal_list_channel_filter(
         email="filter_bank@example.com",
         username="FilterBank",
         amount=12,
-        channel="BANK",
+        channel="ALIPAY",
     )
+    # 模拟上线前创建的历史 BANK 提现（新建接口已不再接受 BANK）。
+    await db_session.execute(
+        update(WithdrawalRequest)
+        .where(WithdrawalRequest.id == bank["id"])
+        .values(channel=WithdrawalChannel.BANK)
+    )
+    await db_session.commit()
     await _approve(client, admin_user, wechat["id"])
 
     resp = await client.get(

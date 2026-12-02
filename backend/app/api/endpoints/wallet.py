@@ -178,7 +178,7 @@ async def create_withdrawal(
     "/channels",
     response_model=WithdrawalChannelOptionsResponse,
     summary="可用的提现渠道",
-    description="返回各提现渠道（支付宝/微信/银行卡）及当前是否对外开放（BANK 始终开放）",
+    description="返回当前开放的提现渠道（支付宝/微信）及各自是否对外开放；银行卡提现已下线",
 )
 async def get_withdrawal_channels(
     current_user: CurrentUser,

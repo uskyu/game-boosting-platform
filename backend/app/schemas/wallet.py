@@ -88,7 +88,7 @@ class WithdrawalCreateRequest(BaseModel):
 
     channel: WithdrawalChannel = Field(
         ...,
-        description="收款渠道: ALIPAY / WECHAT / BANK",
+        description="收款渠道: ALIPAY / WECHAT（BANK 已下线，提交会被拒绝）",
     )
 
     account_name: str = Field(
