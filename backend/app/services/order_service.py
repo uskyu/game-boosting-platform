@@ -121,9 +121,10 @@ def _booster_tag_brief_from_snapshot(
     """Build a display brief from a claim's frozen tag snapshot.
 
     Legacy claims (and the compatibility path where no tag existed at accept
-    time) have no snapshot; callers then fall back to the live user binding.
-    Name and id are written together by accept_order, so requiring both keeps
-    a half-populated row from producing a malformed brief.
+    time) have no snapshot and therefore display no tag; the current live user
+    binding must never be used to fill them, because changing tags would
+    mutate historical orders. Name and id are written together by the claim
+    writers, so requiring both keeps a half-populated row malformed-safe.
     """
     if tag_id is None or not tag_name:
         return None
@@ -160,8 +161,8 @@ async def attach_booster_tag_briefs(
 
     订单/名额的标签一律以 ``order_claims`` 里的接单时快照为准：之后打手
     改绑、清空标签，或管理员停用/删除标签，都不影响旧订单/旧名额的展示。
-    功能上线前的老 claim 没有快照，此时回退到 users→booster_tags 的实时
-    active 绑定（保持历史数据可展示）。
+    功能上线前的老 claim 没有快照，按「当时没有标签」展示 null；不回退当前
+    实时绑定，否则打手换标签会把旧订单一起改掉。
 
     覆盖 ``response.booster_tag``（订单当前接单人）与
     ``response.my_claim.booster_tag``（当前查看者自己的名额）；后者若
@@ -218,69 +219,20 @@ async def attach_booster_tag_briefs(
         if brief is not None:
             snapshots[(int(order_id), int(booster_id))] = brief
 
-    # 未命中快照的旧 claim 才走实时绑定查询（只查必要的打手 ID）。
-    fallback_booster_ids: set[int] = set()
-    for response in responses:
-        order_id = getattr(response, "id", None)
-        booster_id = getattr(response, "booster_id", None)
-        if (
-            order_id is not None
-            and booster_id is not None
-            and (int(order_id), int(booster_id)) not in snapshots
-        ):
-            fallback_booster_ids.add(int(booster_id))
-        my_claim = getattr(response, "my_claim", None)
-        my_claim_order_id = getattr(my_claim, "order_id", None)
-        my_claim_booster_id = getattr(my_claim, "booster_id", None)
-        if (
-            my_claim is not None
-            and getattr(my_claim, "booster_tag", None) is None
-            and my_claim_order_id is not None
-            and my_claim_booster_id is not None
-            and (int(my_claim_order_id), int(my_claim_booster_id)) not in snapshots
-        ):
-            fallback_booster_ids.add(int(my_claim_booster_id))
-
-    live_briefs: dict[int, BoosterTagBrief] = {}
-    if fallback_booster_ids:
-        result = await db.execute(
-            select(
-                User.id,
-                BoosterTag.id,
-                BoosterTag.name,
-                BoosterTag.color,
-                BoosterTag.group_name,
-            )
-            .join(BoosterTag, User.booster_tag_id == BoosterTag.id)
-            .where(
-                User.id.in_(fallback_booster_ids),
-                BoosterTag.is_active.is_(True),
-            )
-        )
-        live_briefs = {
-            int(user_id): BoosterTagBrief(
-                id=int(tag_id),
-                name=tag_name,
-                color=tag_color,
-                group_name=tag_group_name,
-            )
-            for user_id, tag_id, tag_name, tag_color, tag_group_name in result.all()
-        }
-
+    # 旧 claim（快照功能上线前）没有快照：按「当时没有标签」展示 null，
+    # 不回退当前实时绑定，避免打手换标签后把旧订单一起改掉。
     for response in responses:
         order_id = getattr(response, "id", None)
         booster_id = getattr(response, "booster_id", None)
         if order_id is not None and booster_id is not None:
             key = (int(order_id), int(booster_id))
-            response.booster_tag = snapshots.get(key) or live_briefs.get(
-                int(booster_id)
-            )
+            response.booster_tag = snapshots.get(key)
         else:
             response.booster_tag = None
         my_claim = getattr(response, "my_claim", None)
         if my_claim is None:
             continue
-        # _serialize_claim 已优先填了快照，不能再用实时标签覆盖。
+        # _serialize_claim 已填好快照；这里只补老数据未命中的空值。
         if getattr(my_claim, "booster_tag", None) is not None:
             continue
         my_claim_order_id = getattr(my_claim, "order_id", None)
@@ -290,7 +242,7 @@ async def attach_booster_tag_briefs(
             continue
         my_claim.booster_tag = snapshots.get(
             (int(my_claim_order_id), int(my_claim_booster_id))
-        ) or live_briefs.get(int(my_claim_booster_id))
+        )
     return responses
 
 
@@ -2005,7 +1957,6 @@ class OrderService:
         booster_email: str | None = None,
         booster_deposit_balance: Decimal | None = None,
         booster_compensation_available: Decimal | None = None,
-        booster_tag: BoosterTagBrief | None = None,
         order: Order | None = None,
     ) -> dict[str, Any]:
         """Serialize a claim into the public API contract shape.
@@ -2030,15 +1981,16 @@ class OrderService:
             if order is not None
             else claim.settle_hours_snapshot
         )
-        # 标签以名额快照优先：接单后打手改绑/清空或管理员停用/删除标签，
-        # 旧名额仍展示接单当时的名称/颜色/分组。无快照的老数据回退调用方
-        # 传入的实时标签（兼容功能上线前的 claim）。
+        # 标签只认名额快照：接单后打手改绑/清空或管理员停用/删除标签，
+        # 旧名额仍展示接单当时的名称/颜色/分组。功能上线前的老 claim 没有
+        # 快照，按「当时没有标签」展示 null，不回退当前实时绑定——否则打手
+        # 换标签会把旧订单一起改掉。
         effective_booster_tag = _booster_tag_brief_from_snapshot(
             claim.booster_tag_id,
             claim.booster_tag_name,
             claim.booster_tag_color,
             claim.booster_tag_group_name,
-        ) or booster_tag
+        )
         return {
             "id": claim.id,
             "order_id": claim.order_id,
@@ -2306,24 +2258,8 @@ class OrderService:
             )
 
         rows = await self._db.execute(
-            select(
-                OrderClaim,
-                User.username,
-                User.email,
-                BoosterTag.id,
-                BoosterTag.name,
-                BoosterTag.color,
-                BoosterTag.group_name,
-            )
+            select(OrderClaim, User.username, User.email)
             .join(User, OrderClaim.booster_id == User.id)
-            # 只展示启用标签：停用标签仍保留用户绑定，但这里视同未绑定。
-            .outerjoin(
-                BoosterTag,
-                and_(
-                    User.booster_tag_id == BoosterTag.id,
-                    BoosterTag.is_active.is_(True),
-                ),
-            )
             .where(OrderClaim.order_id == order_id)
             .order_by(OrderClaim.created_at.asc(), OrderClaim.id.asc())
         )
@@ -2361,31 +2297,13 @@ class OrderService:
             else {}
         )
         claims: list[dict[str, Any]] = []
-        for (
-            claim,
-            username,
-            email,
-            tag_id,
-            tag_name,
-            tag_color,
-            tag_group_name,
-        ) in claim_rows:
+        for claim, username, email in claim_rows:
             item = self._serialize_claim(
                 claim,
                 order_booster_id=order_booster_id,
                 order_status=order.status,
                 booster_nickname=username,
                 booster_email=email,
-                booster_tag=(
-                    BoosterTagBrief(
-                        id=int(tag_id),
-                        name=tag_name,
-                        color=tag_color,
-                        group_name=tag_group_name,
-                    )
-                    if tag_id is not None
-                    else None
-                ),
                 order=order,
             )
             wallet = wallet_by_booster.get(claim.booster_id)
@@ -2531,34 +2449,6 @@ class OrderService:
         )
         claim_rows = result.all()
 
-        # 旧 claim（快照功能上线前）没有 booster_tag_name：我的接单列表一次
-        # 查询取回该打手当前启用标签，作为展示回退；有新快照的 claim 仍以
-        # _serialize_claim 里的快照优先，不受此回退影响。
-        live_booster_tag: BoosterTagBrief | None = None
-        if any(claim.booster_tag_name is None for claim, _order in claim_rows):
-            live_tag_row = (
-                await self._db.execute(
-                    select(
-                        BoosterTag.id,
-                        BoosterTag.name,
-                        BoosterTag.color,
-                        BoosterTag.group_name,
-                    )
-                    .join(User, User.booster_tag_id == BoosterTag.id)
-                    .where(
-                        User.id == booster_id,
-                        BoosterTag.is_active.is_(True),
-                    )
-                )
-            ).one_or_none()
-            if live_tag_row is not None:
-                live_booster_tag = BoosterTagBrief(
-                    id=int(live_tag_row[0]),
-                    name=live_tag_row[1],
-                    color=live_tag_row[2],
-                    group_name=live_tag_row[3],
-                )
-
         # 打手「申请取消」弹窗要按可扣款项上限填赔偿金额：冻结赔付+可用余额
         # +保证金。整页一次钱包查询 + 一条流水聚合（与报名名单同口径），
         # 不再出现「我的报名看不到可扣款项」。
@@ -2582,7 +2472,6 @@ class OrderService:
                 claim,
                 order_booster_id=order.booster_id,
                 order_status=order.status,
-                booster_tag=live_booster_tag,
                 booster_compensation_available=compensation_by_order.get(
                     order.id, _ZERO
                 ),

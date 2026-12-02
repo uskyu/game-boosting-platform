@@ -796,7 +796,7 @@ async def test_accept_without_tag_allowed_when_no_active_tags_exist(
     assert claim_row.booster_tag_group_name is None
 
 
-async def test_legacy_claim_without_snapshot_falls_back_to_live_tag(
+async def test_legacy_claim_without_snapshot_stays_null(
     client: AsyncClient,
     admin_user: dict,
     registered_user: dict,
@@ -832,24 +832,20 @@ async def test_legacy_claim_without_snapshot_falls_back_to_live_tag(
     )
     await db_session.commit()
 
-    expected = {
-        "id": tag["id"],
-        "name": "旧数据回退标签",
-        "color": "#0BA5EC",
-        "group_name": "TG群",
-    }
+    # 老 claim 没有接单时快照：按「当时没有标签」展示 null。即使打手当前
+    # 仍绑着启用标签，也不能回退实时绑定，否则换标签会改写旧订单。
     detail = (
         await client.get(
             f"/orders/{order['id']}", headers=auth_header(publisher)
         )
     ).json()
-    assert detail["booster_tag"] == expected
+    assert detail["booster_tag"] is None
     claims = (
         await client.get(
             f"/orders/{order['id']}/claims", headers=auth_header(publisher)
         )
     ).json()["items"]
-    assert claims[0]["booster_tag"] == expected
+    assert claims[0]["booster_tag"] is None
     mine = await client.get(
         "/orders/claims/mine", headers=auth_header(booster_user)
     )
@@ -857,20 +853,7 @@ async def test_legacy_claim_without_snapshot_falls_back_to_live_tag(
     my_item = next(
         item for item in mine.json()["items"] if item["order_id"] == order["id"]
     )
-    assert my_item["booster_tag"] == expected
-
-    # 停用实时标签后，无快照的旧 claim 没有可回退标签，展示 null。
-    await client.put(
-        f"/admin/booster-tags/{tag['id']}",
-        json={"is_active": False},
-        headers=auth_header(admin_user),
-    )
-    detail_after = (
-        await client.get(
-            f"/orders/{order['id']}", headers=auth_header(publisher)
-        )
-    ).json()
-    assert detail_after["booster_tag"] is None
+    assert my_item["booster_tag"] is None
 
 
 async def _create_service_card(db_session, booster_id: int) -> int:
