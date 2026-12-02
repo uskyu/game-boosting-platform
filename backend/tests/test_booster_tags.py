@@ -1,12 +1,18 @@
 """打手标签功能测试。
 
-覆盖：公开启用标签列表、后台 CRUD 权限与校验、个人绑定/解绑、订单详情/
-列表/报名名单的标签回填（含停用返回 null），以及标签硬删除后 FK 清空绑定。
+覆盖：公开启用标签列表、后台 CRUD 权限与校验、个人绑定/解绑、接单标签
+强制与接单时快照（改绑/清空/停用/删除后旧名额仍显示原标签、无启用标签时
+兼容放行），以及标签硬删除后 FK 清空绑定。
 """
 
-from httpx import AsyncClient
-from sqlalchemy import select
+from decimal import Decimal
 
+from httpx import AsyncClient
+from sqlalchemy import func, select, update
+
+from app.models.booster_service import BoosterService
+from app.models.game import Game, GameCategory, GamePlatform
+from app.models.order import OrderClaim
 from app.models.user import User, UserRole
 from tests.conftest import auth_header
 
@@ -431,7 +437,7 @@ async def test_order_detail_list_and_claims_include_each_booster_tag(
     assert by_booster[first_booster["user"]["id"]]["id"] == tag_one["id"]
     assert by_booster[second_booster["user"]["id"]]["id"] == tag_two["id"]
 
-    # 停用标签后订单/列表/名单统一返回 null，不报错。
+    # 停用标签后，旧订单/名单仍显示接单时的快照标签（快照冻结）。
     await client.put(
         f"/admin/booster-tags/{tag_one['id']}",
         json={"is_active": False},
@@ -443,7 +449,12 @@ async def test_order_detail_list_and_claims_include_each_booster_tag(
             f"/orders/{order['id']}", headers=auth_header(publisher)
         )
     ).json()
-    assert detail_after["booster_tag"] is None
+    assert detail_after["booster_tag"] == {
+        "id": tag_one["id"],
+        "name": "微信9群",
+        "color": "#12B76A",
+        "group_name": "微信群",
+    }
 
     listing_after = await client.get(
         "/orders/",
@@ -455,7 +466,7 @@ async def test_order_detail_list_and_claims_include_each_booster_tag(
         for item in listing_after.json()["items"]
         if item["id"] == order["id"]
     )
-    assert listed_after["booster_tag"] is None
+    assert listed_after["booster_tag"]["id"] == tag_one["id"]
 
     claims_after = (
         await client.get(
@@ -465,7 +476,7 @@ async def test_order_detail_list_and_claims_include_each_booster_tag(
     by_booster_after = {
         item["booster_id"]: item["booster_tag"] for item in claims_after
     }
-    assert by_booster_after[first_booster["user"]["id"]] is None
+    assert by_booster_after[first_booster["user"]["id"]]["id"] == tag_one["id"]
     assert by_booster_after[second_booster["user"]["id"]]["id"] == tag_two["id"]
 
 
@@ -498,3 +509,480 @@ async def test_delete_tag_clears_user_binding_via_fk(
     )
     assert current.status_code == 200
     assert current.json() == {"tag": None}
+
+
+# ---------------------------------------------------------------------------
+# 接单标签强制 + 接单时快照
+# ---------------------------------------------------------------------------
+
+
+async def _count_claims(db_session, order_id: int) -> int:
+    return int(
+        (
+            await db_session.execute(
+                select(func.count(OrderClaim.id)).where(
+                    OrderClaim.order_id == order_id
+                )
+            )
+        ).scalar_one()
+    )
+
+
+async def _get_claim(db_session, order_id: int, booster_id: int) -> OrderClaim:
+    return (
+        await db_session.execute(
+            select(OrderClaim).where(
+                OrderClaim.order_id == order_id,
+                OrderClaim.booster_id == booster_id,
+            )
+        )
+    ).scalar_one()
+
+
+async def test_accept_requires_bound_tag_when_active_tags_exist(
+    client: AsyncClient,
+    admin_user: dict,
+    registered_user: dict,
+    booster_user: dict,
+    db_session,
+):
+    active = await _create_tag(
+        client, admin_user, name="微信9群", color="#12B76A", group_name="微信群"
+    )
+    publisher = registered_user
+    await _fund(client, admin_user, publisher)
+    order = await _create_order(client, publisher)
+
+    # 有启用标签但打手未绑定：拒绝接单（结构化 detail 供前端识别）。
+    rejected = await client.put(
+        f"/orders/{order['id']}/accept", headers=auth_header(booster_user)
+    )
+    assert rejected.status_code == 400, rejected.text
+    assert rejected.json()["detail"] == {
+        "code": "booster_tag_required",
+        "message": "请先绑定打手标签后再接单",
+    }
+    # 拒绝发生在权威写入前：名额/订单状态都没有变化。
+    assert await _count_claims(db_session, order["id"]) == 0
+    # MySQL 默认 REPEATABLE READ：结束只读事务，后续断言才能看到接单写入。
+    await db_session.commit()
+    detail = await client.get(
+        f"/orders/{order['id']}", headers=auth_header(publisher)
+    )
+    assert detail.json()["claimed_count"] == 0
+    assert detail.json()["booster_id"] is None
+
+    # 绑定后接单成功，详情与报名名单显示接单时的标签。
+    await _bind_tag(client, booster_user, active["id"])
+    accepted = await client.put(
+        f"/orders/{order['id']}/accept", headers=auth_header(booster_user)
+    )
+    assert accepted.status_code == 200, accepted.text
+
+    detail_after = (
+        await client.get(
+            f"/orders/{order['id']}", headers=auth_header(publisher)
+        )
+    ).json()
+    expected_tag = {
+        "id": active["id"],
+        "name": "微信9群",
+        "color": "#12B76A",
+        "group_name": "微信群",
+    }
+    assert detail_after["booster_tag"] == expected_tag
+
+    claims = (
+        await client.get(
+            f"/orders/{order['id']}/claims", headers=auth_header(publisher)
+        )
+    ).json()["items"]
+    assert claims[0]["booster_tag"] == expected_tag
+
+    # 快照字段与接单时的标签完整一致。
+    claim_row = (
+        await db_session.execute(
+            select(OrderClaim).where(
+                OrderClaim.order_id == order["id"],
+                OrderClaim.booster_id == booster_user["user"]["id"],
+            )
+        )
+    ).scalar_one()
+    assert claim_row.booster_tag_id == active["id"]
+    assert claim_row.booster_tag_name == "微信9群"
+    assert claim_row.booster_tag_color == "#12B76A"
+    assert claim_row.booster_tag_group_name == "微信群"
+
+
+async def test_claim_tag_snapshot_frozen_after_rebind_and_clear(
+    client: AsyncClient,
+    admin_user: dict,
+    registered_user: dict,
+    booster_user: dict,
+):
+    original = await _create_tag(
+        client, admin_user, name="原标签", color="#12B76A", group_name="微信群"
+    )
+    replacement = await _create_tag(
+        client, admin_user, name="新标签", color="#8B5CF6", group_name="TG群"
+    )
+    await _bind_tag(client, booster_user, original["id"])
+
+    publisher = registered_user
+    await _fund(client, admin_user, publisher)
+    order = await _create_order(client, publisher)
+    accepted = await client.put(
+        f"/orders/{order['id']}/accept", headers=auth_header(booster_user)
+    )
+    assert accepted.status_code == 200, accepted.text
+
+    # 改绑到另一个标签后，旧订单仍显示接单时的原标签。
+    await _bind_tag(client, booster_user, replacement["id"])
+    detail = (
+        await client.get(
+            f"/orders/{order['id']}", headers=auth_header(publisher)
+        )
+    ).json()
+    assert detail["booster_tag"]["id"] == original["id"]
+    assert detail["booster_tag"]["name"] == "原标签"
+
+    # 清除绑定后仍保持原快照（实时绑定与名额彻底解耦）。
+    await _bind_tag(client, booster_user, None)
+    detail_cleared = (
+        await client.get(
+            f"/orders/{order['id']}", headers=auth_header(publisher)
+        )
+    ).json()
+    assert detail_cleared["booster_tag"]["id"] == original["id"]
+    assert detail_cleared["booster_tag"]["color"] == "#12B76A"
+
+    # 查看者自己的 my_claim 同样使用快照，不受实时绑定影响。
+    own_view = await client.get(
+        f"/orders/{order['id']}", headers=auth_header(booster_user)
+    )
+    assert own_view.status_code == 200, own_view.text
+    assert own_view.json()["my_claim"]["booster_tag"]["id"] == original["id"]
+
+    claims = (
+        await client.get(
+            f"/orders/{order['id']}/claims", headers=auth_header(publisher)
+        )
+    ).json()["items"]
+    assert claims[0]["booster_tag"]["id"] == original["id"]
+
+    # 我的报名列表同样显示接单时快照（不依赖实时绑定）。
+    mine = await client.get(
+        "/orders/claims/mine", headers=auth_header(booster_user)
+    )
+    assert mine.status_code == 200, mine.text
+    my_item = next(
+        item for item in mine.json()["items"] if item["order_id"] == order["id"]
+    )
+    assert my_item["booster_tag"]["id"] == original["id"]
+
+
+async def test_claim_tag_snapshot_survives_tag_deactivate_and_delete(
+    client: AsyncClient,
+    admin_user: dict,
+    registered_user: dict,
+    booster_user: dict,
+    db_session,
+):
+    original = await _create_tag(
+        client, admin_user, name="待停用标签", color="#F04438", group_name="微信群"
+    )
+    other = await _create_tag(client, admin_user, name="另一个启用标签")
+    await _bind_tag(client, booster_user, original["id"])
+
+    publisher = registered_user
+    await _fund(client, admin_user, publisher)
+    order = await _create_order(client, publisher)
+    accepted = await client.put(
+        f"/orders/{order['id']}/accept", headers=auth_header(booster_user)
+    )
+    assert accepted.status_code == 200, accepted.text
+
+    # 停用原标签：旧 claim 仍显示快照。
+    deactivated = await client.put(
+        f"/admin/booster-tags/{original['id']}",
+        json={"is_active": False},
+        headers=auth_header(admin_user),
+    )
+    assert deactivated.status_code == 200, deactivated.text
+    detail = (
+        await client.get(
+            f"/orders/{order['id']}", headers=auth_header(publisher)
+        )
+    ).json()
+    assert detail["booster_tag"] == {
+        "id": original["id"],
+        "name": "待停用标签",
+        "color": "#F04438",
+        "group_name": "微信群",
+    }
+    claims = (
+        await client.get(
+            f"/orders/{order['id']}/claims", headers=auth_header(publisher)
+        )
+    ).json()["items"]
+    assert claims[0]["booster_tag"]["id"] == original["id"]
+
+    # 此时系统还有别的启用标签，未绑定启用标签的打手新接单被拒。
+    blocked_order = await _create_order(client, publisher)
+    blocked = await client.put(
+        f"/orders/{blocked_order['id']}/accept", headers=auth_header(booster_user)
+    )
+    assert blocked.status_code == 400, blocked.text
+    assert blocked.json()["detail"]["code"] == "booster_tag_required"
+
+    # 硬删除原标签：FK 清空绑定，但旧 claim 的快照仍完整保留。
+    deleted = await client.delete(
+        f"/admin/booster-tags/{original['id']}", headers=auth_header(admin_user)
+    )
+    assert deleted.status_code == 204, deleted.text
+    bound_tag_id = (
+        await db_session.execute(
+            select(User.booster_tag_id).where(
+                User.id == booster_user["user"]["id"]
+            )
+        )
+    ).scalar_one()
+    assert bound_tag_id is None
+    detail_deleted = (
+        await client.get(
+            f"/orders/{order['id']}", headers=auth_header(publisher)
+        )
+    ).json()
+    assert detail_deleted["booster_tag"]["id"] == original["id"]
+    assert detail_deleted["booster_tag"]["name"] == "待停用标签"
+
+
+async def test_accept_without_tag_allowed_when_no_active_tags_exist(
+    client: AsyncClient,
+    admin_user: dict,
+    registered_user: dict,
+    booster_user: dict,
+    db_session,
+):
+    # 只有停用标签（等于系统没有任何启用标签）：兼容存量，允许未绑定接单。
+    await _create_tag(client, admin_user, name="仅停用标签", is_active=False)
+
+    publisher = registered_user
+    await _fund(client, admin_user, publisher)
+    order = await _create_order(client, publisher)
+    accepted = await client.put(
+        f"/orders/{order['id']}/accept", headers=auth_header(booster_user)
+    )
+    assert accepted.status_code == 200, accepted.text
+
+    detail = (
+        await client.get(
+            f"/orders/{order['id']}", headers=auth_header(publisher)
+        )
+    ).json()
+    assert detail["booster_tag"] is None
+
+    claim_row = (
+        await db_session.execute(
+            select(OrderClaim).where(
+                OrderClaim.order_id == order["id"],
+                OrderClaim.booster_id == booster_user["user"]["id"],
+            )
+        )
+    ).scalar_one()
+    assert claim_row.booster_tag_id is None
+    assert claim_row.booster_tag_name is None
+    assert claim_row.booster_tag_color is None
+    assert claim_row.booster_tag_group_name is None
+
+
+async def test_legacy_claim_without_snapshot_falls_back_to_live_tag(
+    client: AsyncClient,
+    admin_user: dict,
+    registered_user: dict,
+    booster_user: dict,
+    db_session,
+):
+    tag = await _create_tag(
+        client, admin_user, name="旧数据回退标签", color="#0BA5EC", group_name="TG群"
+    )
+    await _bind_tag(client, booster_user, tag["id"])
+
+    publisher = registered_user
+    await _fund(client, admin_user, publisher)
+    order = await _create_order(client, publisher)
+    accepted = await client.put(
+        f"/orders/{order['id']}/accept", headers=auth_header(booster_user)
+    )
+    assert accepted.status_code == 200, accepted.text
+
+    # 模拟功能上线前的 claim：清空快照列，实时绑定仍为启用标签。
+    await db_session.execute(
+        update(OrderClaim)
+        .where(
+            OrderClaim.order_id == order["id"],
+            OrderClaim.booster_id == booster_user["user"]["id"],
+        )
+        .values(
+            booster_tag_id=None,
+            booster_tag_name=None,
+            booster_tag_color=None,
+            booster_tag_group_name=None,
+        )
+    )
+    await db_session.commit()
+
+    expected = {
+        "id": tag["id"],
+        "name": "旧数据回退标签",
+        "color": "#0BA5EC",
+        "group_name": "TG群",
+    }
+    detail = (
+        await client.get(
+            f"/orders/{order['id']}", headers=auth_header(publisher)
+        )
+    ).json()
+    assert detail["booster_tag"] == expected
+    claims = (
+        await client.get(
+            f"/orders/{order['id']}/claims", headers=auth_header(publisher)
+        )
+    ).json()["items"]
+    assert claims[0]["booster_tag"] == expected
+    mine = await client.get(
+        "/orders/claims/mine", headers=auth_header(booster_user)
+    )
+    assert mine.status_code == 200, mine.text
+    my_item = next(
+        item for item in mine.json()["items"] if item["order_id"] == order["id"]
+    )
+    assert my_item["booster_tag"] == expected
+
+    # 停用实时标签后，无快照的旧 claim 没有可回退标签，展示 null。
+    await client.put(
+        f"/admin/booster-tags/{tag['id']}",
+        json={"is_active": False},
+        headers=auth_header(admin_user),
+    )
+    detail_after = (
+        await client.get(
+            f"/orders/{order['id']}", headers=auth_header(publisher)
+        )
+    ).json()
+    assert detail_after["booster_tag"] is None
+
+
+async def _create_service_card(db_session, booster_id: int) -> int:
+    game = Game(
+        name="标签快照服务游戏",
+        category=GameCategory.MOBA,
+        platform=GamePlatform.PC,
+        service_template={},
+    )
+    db_session.add(game)
+    await db_session.commit()
+    await db_session.refresh(game)
+    service = BoosterService(
+        booster_id=booster_id,
+        game_id=game.id,
+        title="标签快照服务卡",
+        service_type="陪玩",
+        price_per_hour=Decimal("50.00"),
+        is_available=True,
+        order_count=0,
+    )
+    db_session.add(service)
+    await db_session.commit()
+    await db_session.refresh(service)
+    return service.id
+
+
+async def test_service_card_claim_snapshots_bound_tag_and_stays_frozen(
+    client: AsyncClient,
+    admin_user: dict,
+    booster_user: dict,
+    db_session,
+):
+    """服务卡下单不阻断无标签打手，但绑了标签时必须固化接单时快照。"""
+    original = await _create_tag(
+        client, admin_user, name="服务卡标签", color="#F79009", group_name="微信群"
+    )
+    await _bind_tag(client, booster_user, original["id"])
+    service_id = await _create_service_card(
+        db_session, booster_user["user"]["id"]
+    )
+
+    created = await client.post(
+        f"/services/{service_id}/order",
+        json={"price": "100.00"},
+        headers=auth_header(admin_user),
+    )
+    assert created.status_code == 201, created.text
+    order_id = created.json()["id"]
+    # 结束 db_session 在建服务卡后开启的只读事务，确保能看到接口写入的 claim。
+    await db_session.commit()
+
+    claim = await _get_claim(
+        db_session, order_id, booster_user["user"]["id"]
+    )
+    assert claim.booster_tag_id == original["id"]
+    assert claim.booster_tag_name == "服务卡标签"
+    assert claim.booster_tag_color == "#F79009"
+    assert claim.booster_tag_group_name == "微信群"
+
+    # 改绑并清空实时标签后，旧服务卡订单仍显示接单时的快照。
+    replacement = await _create_tag(client, admin_user, name="服务卡新标签")
+    await _bind_tag(client, booster_user, replacement["id"])
+    detail = await client.get(
+        f"/orders/{order_id}", headers=auth_header(admin_user)
+    )
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["booster_tag"]["id"] == original["id"]
+
+    await _bind_tag(client, booster_user, None)
+    detail_cleared = (
+        await client.get(
+            f"/orders/{order_id}", headers=auth_header(admin_user)
+        )
+    ).json()
+    assert detail_cleared["booster_tag"]["id"] == original["id"]
+    assert detail_cleared["booster_tag"]["name"] == "服务卡标签"
+
+
+async def test_admin_assign_claim_snapshots_bound_tag(
+    client: AsyncClient,
+    admin_user: dict,
+    booster_user: dict,
+    db_session,
+):
+    """后台派单不阻断无标签打手；绑了标签时 claim 固化接单时快照。"""
+    tag = await _create_tag(
+        client, admin_user, name="派单标签", color="#7A5AF8", group_name="TG群"
+    )
+    await _bind_tag(client, booster_user, tag["id"])
+    order = await _create_order(client, admin_user)
+
+    assigned = await client.put(
+        f"/admin/orders/{order['id']}/assign",
+        json={"booster_id": booster_user["user"]["id"]},
+        headers=auth_header(admin_user),
+    )
+    assert assigned.status_code == 200, assigned.text
+
+    claim = await _get_claim(
+        db_session, order["id"], booster_user["user"]["id"]
+    )
+    assert claim.booster_tag_id == tag["id"]
+    assert claim.booster_tag_name == "派单标签"
+    assert claim.booster_tag_color == "#7A5AF8"
+    assert claim.booster_tag_group_name == "TG群"
+
+    # 清除实时绑定后旧派单 claim 仍显示快照。
+    await _bind_tag(client, booster_user, None)
+    detail = (
+        await client.get(
+            f"/orders/{order['id']}", headers=auth_header(admin_user)
+        )
+    ).json()
+    assert detail["booster_tag"]["id"] == tag["id"]

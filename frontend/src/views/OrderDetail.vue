@@ -6,6 +6,7 @@ import Lightbox from '@/components/Lightbox.vue'
 import AfterSaleStatusModal from '@/components/AfterSaleStatusModal.vue'
 import BlacklistConfirmModal from '@/components/BlacklistConfirmModal.vue'
 import BoosterTagBadge from '@/components/BoosterTagBadge.vue'
+import BoosterTagRequiredModal from '@/components/BoosterTagRequiredModal.vue'
 import ChatFloatingWindow from '@/components/chat/ChatFloatingWindow.vue'
 import OrderDeliverModal from '@/components/OrderDeliverModal.vue'
 import OrderTimeline from '@/components/OrderTimeline.vue'
@@ -14,6 +15,7 @@ import SignedImage from '@/components/SignedImage.vue'
 import { useAfterSalesStore } from '@/stores/afterSales'
 import { useAuthStore } from '@/stores/auth'
 import { useBlacklistStore } from '@/stores/blacklist'
+import { useBoosterTagsStore } from '@/stores/boosterTags'
 import { useChatStore } from '@/stores/chat'
 import { useOrdersStore } from '@/stores/orders'
 import { useSiteStore } from '@/stores/site'
@@ -36,6 +38,7 @@ const chatStore = useChatStore()
 const ordersStore = useOrdersStore()
 const afterSalesStore = useAfterSalesStore()
 const blacklistStore = useBlacklistStore()
+const boosterTagsStore = useBoosterTagsStore()
 const siteStore = useSiteStore()
 // 发单/接单权限：管理员不受限；未返回字段时默认放行（兼容旧响应）。
 const canPublish = computed(() => authStore.canPublish)
@@ -76,6 +79,13 @@ const claimFailNeedsRecharge = computed(() => (errorMessage.value || '').include
 // 服务端 detail 为 {code:'daily_accept_limit', benefit, level, current, limit}。
 const showDailyLimitModal = ref(false)
 const dailyLimitInfo = ref(null)
+
+// 接单前未绑定打手标签：服务端兜底也会返回 400 booster_tag_required，
+// 两处入口共用同一个绑定弹窗。绑定成功后自动继续原来的接单流程。
+const showBoosterTagModal = ref(false)
+const boosterTagSelection = ref(null)
+const boosterTagModalError = ref('')
+const boosterTagModalSaving = ref(false)
 
 // 接单图形验证码（后台「接单需要验证码」开启时由详情响应
 // accept_captcha_required 告知）。验证码一次性消费：每次失败/重开弹窗都
@@ -729,6 +739,70 @@ async function loadClaims(orderId = order.value?.id, loadSeq = detailLoadSeq) {
   return result
 }
 
+/**
+ * 接单前的标签预检：返回 true 表示可以继续接单，false 表示本次接单流程中止
+ * （已打开绑定弹窗，或标签接口失败已给出提示）。
+ *
+ * - 公开标签为空：管理员尚未配置标签，后端允许接单，直接放行且不弹空窗；
+ * - 已绑定标签：账号级绑定沿用，直接放行；
+ * - 未绑定：打开强制选择弹窗，绑定成功后由确认回调重新进入 openClaimModal。
+ * 拉取失败绝不当作「未绑定」放行，否则会走到后端 400 再弹一个空标签弹窗。
+ *
+ * force=true 用于后端已明确返回 400 booster_tag_required 的兜底入口：
+ * 此时本地缓存的「已绑定」可能已过期（例如管理员删除了标签），必须强制刷新。
+ */
+async function prepareBoosterTagBeforeClaim(force = false) {
+  boosterTagModalError.value = ''
+  const [publicResult, myResult] = await Promise.all([
+    boosterTagsStore.fetchPublicTags(force),
+    boosterTagsStore.fetchMyTag(force),
+  ])
+  if (!publicResult.success) {
+    errorMessage.value = publicResult.error || '标签加载失败，请稍后重试'
+    showClaimFailModal.value = true
+    return false
+  }
+  if (!myResult.success) {
+    errorMessage.value = myResult.error || '当前标签加载失败，请稍后重试'
+    showClaimFailModal.value = true
+    return false
+  }
+  if (!boosterTagsStore.publicTags.length) {
+    return true
+  }
+  if (boosterTagsStore.myTag) {
+    return true
+  }
+  boosterTagSelection.value = boosterTagsStore.publicTags[0]?.id ?? null
+  boosterTagModalSaving.value = false
+  showBoosterTagModal.value = true
+  return false
+}
+
+async function confirmBoosterTagBinding(tagId) {
+  if (boosterTagModalSaving.value) return
+  const targetId = tagId ?? boosterTagSelection.value
+  if (targetId == null) {
+    boosterTagModalError.value = '请选择一个标签后再继续接单'
+    return
+  }
+  boosterTagModalSaving.value = true
+  boosterTagModalError.value = ''
+  try {
+    const result = await boosterTagsStore.saveMyTag(targetId)
+    if (!result.success) {
+      boosterTagModalError.value = result.error || '标签绑定失败，请稍后重试'
+      return
+    }
+    showBoosterTagModal.value = false
+    // 绑定成功后只继续一次：store 已缓存 myTag，openClaimModal 的预检会直接放行，
+    // 不会再弹绑定窗；后续验证码弹窗等原流程照常执行。
+    await openClaimModal()
+  } finally {
+    boosterTagModalSaving.value = false
+  }
+}
+
 async function openClaimModal() {
   if (hasClaimed.value || actionLoading.value || claimPreflightLoading.value || acceptWaitSeconds.value > 0) {
     return
@@ -742,6 +816,11 @@ async function openClaimModal() {
   successMessage.value = ''
   // 上一次弹窗残留的验证码一律作废（一次性、可能已被消费）
   clearClaimCaptcha()
+
+  // 未绑定打手标签时先强制选择并绑定；取消或标签接口失败都终止本次接单。
+  if (!(await prepareBoosterTagBeforeClaim())) {
+    return
+  }
 
   // 接单前拉一次最新快照：详情页停留期间别人可能刚抢走（后端有行锁会确定性
   // 拒绝，但先校验能立刻告知"手慢了"，不必等一个注定失败的往返）。
@@ -889,6 +968,14 @@ async function handleConfirmClaim() {
     } else {
       // 失败（含 409 重复确认）：保留页面顶部错误提示，同时中央强提醒。
       showClaimModal.value = false
+      // 后端兜底「先绑定打手标签」：关闭接单弹窗，转到同一个绑定弹窗，
+      // 绑定成功后自动继续接单；不弹通用失败弹窗。
+      if (result.detail?.code === 'booster_tag_required') {
+        clearClaimCaptcha()
+        errorMessage.value = ''
+        await prepareBoosterTagBeforeClaim(true)
+        return
+      }
       // 验证码无论因何失败都已被服务端消费（校验成功后才可能落到其他
       // 业务错误），必须换一张；错误码/业务提示仍按原分支展示。
       if (claimCaptchaRequired.value) {
@@ -2360,6 +2447,15 @@ onUnmounted(() => {
         :existing-attachments="myClaim?.delivery_attachments || []"
         @success="onDeliverSuccess"
         @delete-existing="handleDeleteDeliveryAttachment"
+      />
+
+      <!-- 接单前未绑定打手标签：强制选择并在账号级绑定，成功后自动继续接单 -->
+      <BoosterTagRequiredModal
+        v-model="showBoosterTagModal"
+        :tags="boosterTagsStore.publicTags"
+        :saving="boosterTagModalSaving"
+        :error="boosterTagModalError"
+        @confirm="confirmBoosterTagBinding"
       />
 
       <!-- 两步确认：详情页先弹「接手订单」，确认后订单进入进行中 -->

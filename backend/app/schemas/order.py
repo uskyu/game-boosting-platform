@@ -731,9 +731,10 @@ class OrderResponse(BaseModel):
         description="发单人展示名（当前使用账号用户名；无需依赖完整 user 对象）",
     )
     booster: UserBrief | None = Field(default=None, description="接单代练")
-    # 接单打手的标签（按页批量回填；未绑定/已停用/已删除时为 null）
+    # 接单打手的标签：优先使用该名额接单时的快照；功能上线前的老数据
+    # 回退实时启用标签。打手未绑定/无快照时为 null。
     booster_tag: BoosterTagBrief | None = Field(
-        default=None, description="接单打手的标签（id/名称/颜色/分组）"
+        default=None, description="接单打手的标签（id/名称/颜色/分组，优先接单时快照）"
     )
     # 指定派单目标用户的展示信息（按页批量回填，绝不含 email）
     designated_booster: DesignatedBoosterBrief | None = Field(
@@ -925,9 +926,9 @@ class OrderClaimItem(BaseModel):
     booster_id: int = Field(description="报名用户ID")
     booster_nickname: str | None = Field(default=None, description="报名用户昵称")
     booster_email: str | None = Field(default=None, description="报名用户邮箱")
-    # 该名额对应打手的标签；未绑定/已停用/已删除时为 null。
+    # 该名额对应打手的标签：优先使用接单时快照；老数据回退实时标签。
     booster_tag: BoosterTagBrief | None = Field(
-        default=None, description="报名打手的标签（id/名称/颜色/分组）"
+        default=None, description="报名打手的标签（id/名称/颜色/分组，优先接单时快照）"
     )
     status: str = Field(default="CLAIMED", description="名额状态：CLAIMED/DELIVERED/SETTLED/CANCELLED")
     delivery_note: str | None = Field(default=None, description="交付汇报说明")

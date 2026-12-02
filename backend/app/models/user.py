@@ -197,9 +197,10 @@ class User(Base):
         nullable=False,
     )
 
-    # 打手标签（v1：一个用户最多一个标签，可选绑定，不阻断接单）。
-    # 不建 relationship：认证请求高频加载 User，避免 async lazy-load 与额外往返；
-    # 展示查询统一显式 join booster_tags 并按 is_active=true 过滤。
+    # 打手标签（一个用户最多一个标签）。接单时要求绑定启用标签；系统里
+    # 没有任何启用标签时兼容放行。展示查询统一显式 join booster_tags 并按
+    # is_active=true 过滤，订单历史标签则优先读 order_claims 的接单时快照。
+    # 不建 relationship：认证请求高频加载 User，避免 async lazy-load 与额外往返。
     booster_tag_id: Mapped[int | None] = mapped_column(
         ForeignKey("booster_tags.id", ondelete="SET NULL"),
         nullable=True,

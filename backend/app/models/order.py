@@ -14,6 +14,7 @@ from sqlalchemy import (
     CheckConstraint,
     Enum,
     ForeignKey,
+    Integer,
     Numeric,
     String,
     Text,
@@ -403,6 +404,13 @@ class OrderClaim(Base):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     order_id: Mapped[int] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True)
     booster_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    # 接单时的打手标签快照：普通列而非 FK，标签停用/删除后旧名额仍能展示
+    # 接单当时的名称/颜色/分组。仅 accept_order 写入；功能上线前的老数据
+    # 为 NULL，展示层回退到 users.booster_tag_id 的实时标签。
+    booster_tag_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    booster_tag_name: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    booster_tag_color: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    booster_tag_group_name: Mapped[str | None] = mapped_column(String(50), nullable=True)
     status: Mapped[ClaimLifecycleStatus] = mapped_column(
         Enum(
             ClaimLifecycleStatus,

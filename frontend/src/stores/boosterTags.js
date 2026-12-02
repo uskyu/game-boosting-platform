@@ -17,6 +17,9 @@ export const useBoosterTagsStore = defineStore('boosterTags', () => {
   const saving = ref(false)
   // 空列表也是有效结果：用独立标记避免每次进入页面都重复请求。
   const publicTagsFetched = ref(false)
+  // 未绑定同样是有效结果（myTag=null），因此不能只看 myTag 判断是否需要请求；
+  // 只有请求成功后才置位，失败保持原状，避免把网络故障误当成「未绑定」。
+  const myTagLoaded = ref(false)
 
   async function fetchPublicTags(force = false) {
     if (publicTagsFetched.value && !force) {
@@ -36,10 +39,14 @@ export const useBoosterTagsStore = defineStore('boosterTags', () => {
     }
   }
 
-  async function fetchMyTag() {
+  async function fetchMyTag(force = false) {
+    if (myTagLoaded.value && !force) {
+      return { success: true, data: myTag.value }
+    }
     try {
       const response = await api.get('/users/me/booster-tag')
       myTag.value = response.data?.tag || null
+      myTagLoaded.value = true
       return { success: true, data: myTag.value }
     } catch (error) {
       return { success: false, error: error.message || '当前标签加载失败' }
@@ -53,6 +60,7 @@ export const useBoosterTagsStore = defineStore('boosterTags', () => {
         tag_id: tagId == null ? null : Number(tagId),
       })
       myTag.value = response.data?.tag || null
+      myTagLoaded.value = true
       return { success: true, data: myTag.value }
     } catch (error) {
       return { success: false, error: error.message || '标签保存失败' }
@@ -64,6 +72,7 @@ export const useBoosterTagsStore = defineStore('boosterTags', () => {
   return {
     publicTags,
     myTag,
+    myTagLoaded,
     loading,
     saving,
     fetchPublicTags,
