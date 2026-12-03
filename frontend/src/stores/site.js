@@ -33,6 +33,9 @@ export const useSiteStore = defineStore('site', () => {
     ],
     // 页脚最底部自定义 HTML（备案号）；空串表示不显示
     footer_html: '',
+    // 「申请平台介入」弹窗标题下方的提示 HTML（后台可编辑）；
+    // 空串表示前台不显示，默认文案与后端默认值保持一致。
+    intervention_notice_html: '对发单人处理订单结果产生纠纷发起平台介入，如果并非纠纷问题，请勿申请客服介入！恶意申请或非纠纷问题申请将扣除申请人10元服务费。',
     // 通知提示音配置：后台按槽位下发（url=null 表示使用内置默认音频）。
     // 空对象=尚未拉到配置，sound.js 按内置默认播放。
     notification_sounds: {},

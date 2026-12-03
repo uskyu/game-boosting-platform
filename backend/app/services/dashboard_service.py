@@ -19,11 +19,15 @@ from app.schemas.dashboard import (
     GameDistributionResponse,
     OrderTrendResponse,
     OverviewStats,
+    PublisherRankItem,
+    PublisherRankingResponse,
     TrendPoint,
     UserGrowthPoint,
     UserGrowthResponse,
 )
 from app.services import platform_income_service
+# 周期起点复用接单榜的北京时间口径（day=自然日、week=周一 00:00、all=None）。
+from app.services.leaderboard_service import LeaderboardPeriod, _period_start_utc
 
 
 def _product_date_start_utc(day: date) -> datetime:
@@ -235,6 +239,64 @@ class DashboardService:
             for row in rows
         ]
         return BoosterRankingResponse(items=items)
+
+    async def get_publisher_ranking(
+        self,
+        period: LeaderboardPeriod = "day",
+        limit: int = 30,
+    ) -> PublisherRankingResponse:
+        """发单榜：按非管理员发布者的发单金额聚合。
+
+        口径（老板已确认）：
+        - 发单金额 = 每张订单的 Order.price，每单只算一次，不乘 max_claims；
+        - 排除已取消订单与已退款订单，不额外按未支付过滤（历史单可能仍是
+          UNPAID 但真实存在）；
+        - 周期按 Order.created_at 过滤，naive UTC 与接单榜一致；
+        - 金额降序；同额按最早发单时间升序，再按 user_id 升序。
+        """
+        start_utc = _period_start_utc(period, datetime.now(timezone.utc))
+
+        amount_expr = func.coalesce(func.sum(Order.price), 0)
+        first_order_expr = func.min(Order.created_at)
+
+        query = (
+            select(
+                Order.user_id.label("user_id"),
+                User.username.label("username"),
+                User.avatar_url.label("avatar_url"),
+                func.count(Order.id).label("order_count"),
+                amount_expr.label("total_amount"),
+                first_order_expr.label("first_order_at"),
+            )
+            .join(User, Order.user_id == User.id)
+            .where(User.role != UserRole.ADMIN)
+            .where(Order.status != OrderStatus.CANCELLED)
+            .where(Order.payment_status != PaymentStatus.REFUNDED)
+            .group_by(Order.user_id, User.username, User.avatar_url)
+            .order_by(
+                amount_expr.desc(),
+                first_order_expr.asc(),
+                Order.user_id.asc(),
+            )
+            .limit(limit)
+        )
+        if start_utc is not None:
+            query = query.where(Order.created_at >= start_utc)
+
+        rows = (await self.db.execute(query)).all()
+
+        items = [
+            PublisherRankItem(
+                rank=index + 1,
+                user_id=row.user_id,
+                username=row.username,
+                avatar_url=row.avatar_url,
+                order_count=int(row.order_count or 0),
+                total_amount=round(float(row.total_amount or 0), 2),
+            )
+            for index, row in enumerate(rows)
+        ]
+        return PublisherRankingResponse(period=period, items=items)
 
     async def get_user_growth(self, days: int = 30) -> UserGrowthResponse:
         """Daily new-user trend grouped by Asia/Shanghai calendar date."""

@@ -8,6 +8,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, field_serial
 from app.core.title_rules import normalize_rules
 from app.schemas.notification_sound import normalize_sounds
 from app.schemas.serializers import serialize_datetime_utc
+from app.services.html_sanitizer import sanitize_announcement_html
+
+# 申请平台介入提示的默认文案：数据库列为 NULL 时公开接口返回它。
+DEFAULT_INTERVENTION_NOTICE_HTML = (
+    "对发单人处理订单结果产生纠纷发起平台介入，如果并非纠纷问题，请勿申请客服介入！"
+    "恶意申请或非纠纷问题申请将扣除申请人10元服务费。"
+)
 
 # 页脚 HTML 里绝不能出现的片段：脚本、内嵌框架、伪协议。
 # 这段 HTML 会被 v-html 渲染给所有访客，管理员账号一旦被盗就是全站 XSS，
@@ -84,6 +91,14 @@ class SiteSettingUpdate(BaseModel):
             "页脚最底部自定义 HTML（备案号等）；不传保持不变，空串表示清空不显示"
         ),
     )
+    intervention_notice_html: str | None = Field(
+        default=None,
+        max_length=5000,
+        description=(
+            "申请平台介入提示 HTML；不传保持不变，null 存 NULL（前台回退默认文案），"
+            "空串表示显式清空不显示"
+        ),
+    )
     # 新注册用户权限默认值：不传保持不变（显式 false 必须生效）
     registration_default_can_publish: bool | None = Field(
         default=None,
@@ -147,6 +162,14 @@ class SiteSettingUpdate(BaseModel):
     def validate_footer(cls, value: str | None) -> str | None:
         return validate_footer_html(value)
 
+    @field_validator("intervention_notice_html")
+    @classmethod
+    def sanitize_intervention_notice(cls, value: str | None) -> str | None:
+        # None 保持 None（落 NULL，由读取侧回退默认文案）；空串清洗后仍为空串。
+        if value is None:
+            return None
+        return sanitize_announcement_html(value)
+
 
 class SiteSettingResponse(BaseModel):
     id: int
@@ -169,6 +192,12 @@ class SiteSettingResponse(BaseModel):
     footer_html: str | None = Field(
         default=None,
         description="页脚最底部自定义 HTML（备案号等）；NULL 表示不显示",
+    )
+    intervention_notice_html: str = Field(
+        default=DEFAULT_INTERVENTION_NOTICE_HTML,
+        description=(
+            "申请平台介入提示 HTML；NULL 表示使用默认文案，空串表示不显示"
+        ),
     )
     # 新注册用户权限默认值（公开可读：注册页据此提示，申请页据此展示入口）
     registration_default_can_publish: bool = True
@@ -199,6 +228,21 @@ class SiteSettingResponse(BaseModel):
     @classmethod
     def fill_default_notification_sounds(cls, value):
         return normalize_sounds(value)
+
+    @field_validator("intervention_notice_html", mode="before")
+    @classmethod
+    def fill_default_intervention_notice(cls, value):
+        # 数据库 NULL -> 默认文案；空串是管理员显式清空，保持不显示。
+        if value is None:
+            return DEFAULT_INTERVENTION_NOTICE_HTML
+        return value
+
+    @field_validator("intervention_notice_html", mode="after")
+    @classmethod
+    def sanitize_response_intervention_notice(cls, value: str) -> str:
+        # 读取侧再做一次清洗：即使未来有绕过后台接口的写入路径，公开响应
+        # 也不会把可执行 HTML 交给前端的 v-html。清洗幂等，重复调用安全。
+        return sanitize_announcement_html(value) if value else value
 
     @field_serializer("updated_at")
     def serialize_dt(self, value: datetime | None) -> str | None:

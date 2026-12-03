@@ -5,7 +5,11 @@ from io import BytesIO
 import pytest
 from httpx import AsyncClient
 from PIL import Image
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.schemas.site_setting import DEFAULT_INTERVENTION_NOTICE_HTML
+from app.services.html_sanitizer import sanitize_announcement_html
 from tests.conftest import auth_header
 
 _png = BytesIO()
@@ -139,3 +143,159 @@ async def test_footer_html_rejects_script_content(
         headers=auth_header(admin_user),
     )
     assert response.status_code == 422
+
+
+INTERVENTION_HTML = (
+    "<b>申请平台介入前请先与发单人协商</b>，"
+    '<a href="https://example.com/help">查看介入规则</a>'
+)
+
+
+async def test_intervention_notice_uses_default_when_column_is_null(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """数据库列为 NULL 时，公开接口返回内置默认文案。"""
+    from app.models.site_setting import SiteSetting
+
+    setting = (
+        await db_session.execute(select(SiteSetting).where(SiteSetting.id == 1))
+    ).scalar_one()
+    setting.intervention_notice_html = None
+    await db_session.commit()
+
+    response = await client.get("/site/settings")
+    assert response.status_code == 200
+    assert (
+        response.json()["intervention_notice_html"]
+        == DEFAULT_INTERVENTION_NOTICE_HTML
+    )
+
+
+async def test_intervention_notice_is_saved_sanitized_and_public(
+    client: AsyncClient, admin_user: dict
+):
+    """正常 HTML 保存后，后台响应与公开接口都返回清洗后的内容。"""
+    cleaned = sanitize_announcement_html(INTERVENTION_HTML)
+    response = await client.put(
+        "/admin/site/settings",
+        json={
+            "site_name": "平台",
+            "intervention_notice_html": INTERVENTION_HTML,
+        },
+        headers=auth_header(admin_user),
+    )
+    assert response.status_code == 200
+    assert response.json()["intervention_notice_html"] == cleaned
+    # 正常排版标签与链接保留，清洗只补全安全属性
+    assert "<b>" in cleaned
+    assert "<a" in cleaned
+
+    public = await client.get("/site/settings")
+    assert public.status_code == 200
+    assert public.json()["intervention_notice_html"] == cleaned
+
+
+async def test_intervention_notice_strips_dangerous_html(
+    client: AsyncClient, admin_user: dict
+):
+    """脚本、内嵌框架、javascript: 链接在保存时被清洗掉。"""
+    unsafe_html = (
+        "<b>提示</b><script>alert(1)</script>"
+        '<iframe src="https://evil.example"></iframe>'
+        '<a href="javascript:alert(1)">点我</a>'
+    )
+    response = await client.put(
+        "/admin/site/settings",
+        json={"site_name": "平台", "intervention_notice_html": unsafe_html},
+        headers=auth_header(admin_user),
+    )
+    assert response.status_code == 200
+    saved = response.json()["intervention_notice_html"]
+    lowered = saved.lower()
+    assert "<script" not in lowered
+    assert "javascript:" not in lowered
+    assert "<iframe" not in lowered
+    # 正常文本仍保留
+    assert "提示" in saved
+
+    public = await client.get("/site/settings")
+    assert public.status_code == 200
+    assert public.json()["intervention_notice_html"] == saved
+
+
+async def test_intervention_notice_empty_clears_and_omission_keeps_value(
+    client: AsyncClient, admin_user: dict
+):
+    """省略字段保持原值；空串保存后返回空串；显式 null 回退默认文案。"""
+    headers = auth_header(admin_user)
+    cleaned = sanitize_announcement_html(INTERVENTION_HTML)
+
+    response = await client.put(
+        "/admin/site/settings",
+        json={"site_name": "平台", "intervention_notice_html": INTERVENTION_HTML},
+        headers=headers,
+    )
+    assert response.json()["intervention_notice_html"] == cleaned
+
+    # 省略该字段：保持原值，不能被其他设置保存操作清空
+    response = await client.put(
+        "/admin/site/settings",
+        json={"site_name": "平台改名"},
+        headers=headers,
+    )
+    assert response.json()["intervention_notice_html"] == cleaned
+    assert (await client.get("/site/settings")).json()[
+        "intervention_notice_html"
+    ] == cleaned
+
+    # 空串：管理员显式清空，前台不显示
+    response = await client.put(
+        "/admin/site/settings",
+        json={"site_name": "平台改名", "intervention_notice_html": ""},
+        headers=headers,
+    )
+    assert response.status_code == 200
+    assert response.json()["intervention_notice_html"] == ""
+    assert (await client.get("/site/settings")).json()["intervention_notice_html"] == ""
+
+    # 显式 null：落 NULL，读取侧回退默认文案
+    response = await client.put(
+        "/admin/site/settings",
+        json={"site_name": "平台改名", "intervention_notice_html": None},
+        headers=headers,
+    )
+    assert response.status_code == 200
+    assert (
+        response.json()["intervention_notice_html"]
+        == DEFAULT_INTERVENTION_NOTICE_HTML
+    )
+    assert (
+        (await client.get("/site/settings")).json()["intervention_notice_html"]
+        == DEFAULT_INTERVENTION_NOTICE_HTML
+    )
+
+
+async def test_intervention_notice_response_sanitizes_unsafe_legacy_value(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """读取侧兜底：即使旧数据/绕过接口写入危险 HTML，公开响应也会清洗。"""
+    from app.models.site_setting import SiteSetting
+
+    setting = (
+        await db_session.execute(select(SiteSetting).where(SiteSetting.id == 1))
+    ).scalar_one()
+    setting.intervention_notice_html = (
+        "<b>提示</b><script>alert(1)</script>"
+        '<iframe src="https://evil.example"></iframe>'
+        '<a href="javascript:alert(2)">点我</a>'
+    )
+    await db_session.commit()
+
+    response = await client.get("/site/settings")
+    assert response.status_code == 200
+    saved = response.json()["intervention_notice_html"]
+    lowered = saved.lower()
+    assert "<script" not in lowered
+    assert "javascript:" not in lowered
+    assert "<iframe" not in lowered
+    assert "提示" in saved

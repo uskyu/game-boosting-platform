@@ -51,6 +51,50 @@ const imageUrl = computed(() => {
   return props.message.content
 })
 
+const orderCardMeta = computed(() => {
+  const meta = props.message?.meta_json
+
+  if (!meta || typeof meta !== 'object' || meta.type !== 'order_card') {
+    return null
+  }
+
+  const orderId = Number(meta.order_id)
+  const link = typeof meta.link === 'string' ? meta.link.trim() : ''
+
+  if (!Number.isInteger(orderId) || orderId <= 0 || !link.startsWith('/orders/')) {
+    return null
+  }
+
+  return { ...meta, order_id: orderId, link }
+})
+
+const orderCardLinkText = computed(() => {
+  if (!orderCardMeta.value) {
+    return ''
+  }
+
+  return `查看 ${orderCardMeta.value.link} #${orderCardMeta.value.order_id}`
+})
+
+const orderCardBefore = computed(() => {
+  const content = typeof props.message?.content === 'string' ? props.message.content : ''
+
+  if (!orderCardMeta.value) {
+    return content.trim()
+  }
+
+  const marker = orderCardLinkText.value
+
+  if (!content.includes(marker)) {
+    return content.trim()
+  }
+
+  return content
+    .replace(marker, '')
+    .replace(/\s*[｜|]\s*$/u, '')
+    .trim()
+})
+
 const isPreviewOpen = ref(false)
 
 function handleRecall() {
@@ -80,7 +124,11 @@ function closePreview() {
     }"
   >
     <div v-if="isSystem" class="chat-system-message">
-      {{ message.content || '系统消息' }}
+      <template v-if="orderCardMeta">
+        <span v-if="orderCardBefore">{{ orderCardBefore }}</span>
+        <router-link :to="orderCardMeta.link" class="chat-order-card-link">{{ orderCardLinkText }}</router-link>
+      </template>
+      <template v-else>{{ message.content || '系统消息' }}</template>
     </div>
 
     <div v-else-if="isRecalled" class="chat-system-message">
@@ -174,3 +222,24 @@ function closePreview() {
     </div>
   </teleport>
 </template>
+
+<style scoped>
+.chat-order-card-link {
+  margin-left: 0.25em;
+  color: var(--primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  transition: color 0.2s var(--ease-smooth), filter 0.2s var(--ease-smooth);
+}
+
+.chat-order-card-link:hover {
+  filter: brightness(0.9);
+  text-decoration-thickness: 2px;
+}
+
+.chat-order-card-link:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+</style>

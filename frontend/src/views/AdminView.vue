@@ -11,6 +11,7 @@ import {
 } from '@/stores/afterSales'
 import AdminDashboard from '@/components/admin/AdminDashboard.vue'
 import AdminOrderAnalytics from '@/components/admin/AdminOrderAnalytics.vue'
+import AdminPublisherRanking from '@/components/admin/AdminPublisherRanking.vue'
 import AdminUserList from '@/components/admin/AdminUserList.vue'
 import AdminSiteSettings from '@/components/admin/AdminSiteSettings.vue'
 import AdminStorageSettings from '@/components/admin/AdminStorageSettings.vue'
@@ -68,7 +69,7 @@ const walletStore = useWalletStore()
 const afterSalesStore = useAfterSalesStore()
 const withdrawalPayoutStore = useWithdrawalPayoutStore()
 
-const TAB_KEYS = ['dashboard', 'orders', 'order-analytics', 'withdrawals', 'afterSales', 'wallet-adjust', 'games', 'users', 'site', 'sounds', 'storage', 'payment', 'recharges', 'service-fee', 'withdrawal-rule', 'withdrawal-category', 'payout-batches', 'deposit', 'depositLedger', 'announcements', 'publishRequests', 'boosterTags']
+const TAB_KEYS = ['dashboard', 'orders', 'order-analytics', 'publisherRanking', 'withdrawals', 'afterSales', 'wallet-adjust', 'games', 'users', 'site', 'sounds', 'storage', 'payment', 'recharges', 'service-fee', 'withdrawal-rule', 'withdrawal-category', 'payout-batches', 'deposit', 'depositLedger', 'announcements', 'publishRequests', 'boosterTags']
 
 function normalizeTab(tab) {
   const value = Array.isArray(tab) ? tab[0] : tab
@@ -1252,6 +1253,7 @@ onMounted(async () => {
           <button type="button" :class="activeTab === 'dashboard' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'dashboard'">数据看板</button>
           <button type="button" :class="activeTab === 'orders' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'orders'">派单管理</button>
           <button v-if="isAdmin" type="button" :class="activeTab === 'order-analytics' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'order-analytics'">发单数据</button>
+          <button v-if="isAdmin" type="button" :class="activeTab === 'publisherRanking' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'publisherRanking'">发单榜</button>
           <button type="button" :class="activeTab === 'withdrawals' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'withdrawals'">提现处理</button>
           <button type="button" :class="activeTab === 'afterSales' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'afterSales'">售后管理</button>
           <button type="button" :class="activeTab === 'wallet-adjust' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'wallet-adjust'">钱包调账</button>
@@ -1278,6 +1280,7 @@ onMounted(async () => {
 
     <AdminDashboard v-if="activeTab === 'dashboard'" />
     <AdminOrderAnalytics v-else-if="activeTab === 'order-analytics'" />
+    <AdminPublisherRanking v-else-if="activeTab === 'publisherRanking'" />
     <AdminUserList v-else-if="activeTab === 'users'" />
     <AdminSiteSettings v-else-if="activeTab === 'site'" />
     <AdminStorageSettings v-else-if="activeTab === 'storage'" />

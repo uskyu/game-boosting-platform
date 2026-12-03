@@ -58,6 +58,10 @@ async def update_site_settings(
     # 页脚 HTML：字段出现即覆盖（空串=清空不显示），未传字段则保持不变
     if "footer_html" in payload.model_fields_set:
         setting.footer_html = (payload.footer_html or "").strip() or None
+    # 申请平台介入提示 HTML：字段出现即覆盖。显式 null 落 NULL（读取侧回退
+    # 默认文案），空串落空串（管理员显式清空不显示），未传字段则保持不变。
+    if "intervention_notice_html" in payload.model_fields_set:
+        setting.intervention_notice_html = payload.intervention_notice_html
     # 新注册默认权限：None=不改动；必须用 is not None 判断，显式 False 要生效
     if payload.registration_default_can_publish is not None:
         setting.registration_default_can_publish = payload.registration_default_can_publish

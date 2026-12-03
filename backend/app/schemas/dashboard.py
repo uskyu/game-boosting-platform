@@ -72,6 +72,24 @@ class BoosterRankingResponse(BaseModel):
     items: list[BoosterRankItem] = Field(description="排行榜")
 
 
+class PublisherRankItem(BaseModel):
+    """Publisher ranking entry."""
+
+    rank: int = Field(description="名次")
+    user_id: int = Field(description="用户ID")
+    username: str = Field(description="用户名")
+    avatar_url: str | None = Field(default=None, description="头像")
+    order_count: int = Field(description="发单数")
+    total_amount: float = Field(description="发单金额")
+
+
+class PublisherRankingResponse(BaseModel):
+    """Top publishers ranking."""
+
+    period: str = Field(description="周期: day/week/all")
+    items: list[PublisherRankItem] = Field(description="发单榜")
+
+
 class UserGrowthPoint(BaseModel):
     """User growth data point."""
 

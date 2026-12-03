@@ -5,6 +5,9 @@ import { useAdminUsersStore } from '@/stores/adminUsers'
 
 const store = useSiteStore()
 const adminUsersStore = useAdminUsersStore()
+// 后端缺字段（老版本）时的回填默认文案，与后端/前台 store 默认值一致；
+// 空串是合法值：表示管理员主动关闭前台提示，必须原样保留。
+const DEFAULT_INTERVENTION_NOTICE = '对发单人处理订单结果产生纠纷发起平台介入，如果并非纠纷问题，请勿申请客服介入！恶意申请或非纠纷问题申请将扣除申请人10元服务费。'
 const form = reactive({
   site_name: '',
   site_description: '',
@@ -22,6 +25,8 @@ const form = reactive({
   login_session_days: 7,
   order_title_replacements: [],
   footer_html: '',
+  // 「申请平台介入」弹窗提示 HTML；空串表示前台不显示
+  intervention_notice_html: '',
 })
 const file = ref(null)
 const notice = ref({ type: '', text: '' })
@@ -50,6 +55,8 @@ function sync() {
     replacement: rule.replacement || '',
   }))
   form.footer_html = store.settings.footer_html || ''
+  // 缺失（老后端未返回）才回填默认文案；空串是管理员保存过的关闭态，原样保留。
+  form.intervention_notice_html = store.settings.intervention_notice_html ?? DEFAULT_INTERVENTION_NOTICE
 }
 
 // 预览只渲染「确定能保存成功」的内容：含脚本类片段时直接不渲染，
@@ -64,6 +71,20 @@ const footerPreview = computed(() => {
 const footerPreviewBlocked = computed(() => {
   const raw = form.footer_html.trim()
   return Boolean(raw) && !footerPreview.value
+})
+
+// 「申请平台介入」提示预览：与页脚同一条安全规则——含脚本类片段时不渲染，
+// 避免管理员在保存前把危险 HTML 注入自己的后台页面。
+const interventionNoticePreview = computed(() => {
+  const raw = form.intervention_notice_html.trim()
+  if (!raw) return ''
+  if (/<script|<iframe|<object|<embed|javascript:|\son[a-z]+\s*=/i.test(raw)) return ''
+  return raw
+})
+
+const interventionNoticePreviewBlocked = computed(() => {
+  const raw = form.intervention_notice_html.trim()
+  return Boolean(raw) && !interventionNoticePreview.value
 })
 
 // 后端约束 ge=0 le=20：输入框之外再夹一次，避免浏览器校验被绕过时提交 400
@@ -126,6 +147,8 @@ async function save() {
     login_session_days: normalizedLoginSessionDays(),
     order_title_replacements: replacements,
     footer_html: form.footer_html.trim(),
+    // 空串表示前台不显示；后端省略该字段时才保持原值，因此这里必须显式发送
+    intervention_notice_html: form.intervention_notice_html.trim(),
   })
   notice.value = r.success ? { type: 'success', text: '站点设置已保存' } : { type: 'error', text: r.error }
   if (r.success) {
@@ -504,6 +527,32 @@ onMounted(async () => {
           <span class="mr-2 opacity-70">预览</span><span v-html="footerPreview"></span>
         </div>
         <p v-else-if="footerPreviewBlocked" class="mt-3 text-xs leading-5 text-danger">
+          内容包含脚本类片段，保存会被拒绝，请先删除相关代码。
+        </p>
+      </div>
+
+      <div class="rounded-tile border border-line-1 p-4">
+        <p class="text-sm font-semibold text-ink-1">申请平台介入提示（HTML）</p>
+        <p class="mt-1 text-xs leading-5 text-ink-3">
+          显示在订单详情『申请平台介入』弹窗标题下方；支持 HTML，留空则不显示。保存时后端会清洗脚本/iframe 等危险内容。
+        </p>
+        <textarea
+          id="intervention-notice-html"
+          v-model="form.intervention_notice_html"
+          rows="6"
+          maxlength="5000"
+          class="input mt-3 resize-y font-mono text-xs leading-6"
+          :placeholder="DEFAULT_INTERVENTION_NOTICE"
+          aria-label="申请平台介入提示 HTML"
+        ></textarea>
+        <p class="mt-2 text-xs leading-5 text-ink-3">
+          支持普通文本与安全的 HTML 标签；不能包含 &lt;script&gt;、&lt;iframe&gt;、onclick 等脚本内容。
+        </p>
+        <div v-if="interventionNoticePreview" class="mt-3 rounded-tile border border-dashed border-line-1 px-3 py-3">
+          <p class="mb-1 text-xs leading-5 text-ink-3 opacity-70">预览</p>
+          <div class="announcement-content text-sm leading-6 text-ink-2" v-html="interventionNoticePreview"></div>
+        </div>
+        <p v-else-if="interventionNoticePreviewBlocked" class="mt-3 text-xs leading-5 text-danger">
           内容包含脚本类片段，保存会被拒绝，请先删除相关代码。
         </p>
       </div>

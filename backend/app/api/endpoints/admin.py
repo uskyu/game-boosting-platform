@@ -1,7 +1,7 @@
 """Administrator endpoints."""
 
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select, update
@@ -32,6 +32,7 @@ from app.schemas.dashboard import (
     GameDistributionResponse,
     OrderTrendResponse,
     OverviewStats,
+    PublisherRankingResponse,
     UserGrowthResponse,
 )
 from app.schemas.game import GameCreate, GameListResponse, GameResponse, GameUpdate
@@ -685,6 +686,25 @@ async def dashboard_booster_ranking(
     """代练排行榜（按完成数和信誉分）。"""
     svc = get_dashboard_service(db)
     return await svc.get_booster_ranking(limit=limit)
+
+
+@router.get(
+    "/dashboard/publisher-ranking",
+    response_model=PublisherRankingResponse,
+    summary="发单榜",
+)
+async def dashboard_publisher_ranking(
+    db: DatabaseSession,
+    current_admin: Annotated[User, Depends(get_current_admin)],
+    period: Annotated[
+        Literal["day", "week", "all"],
+        Query(description="榜单周期：day=日榜 / week=周榜 / all=总榜"),
+    ] = "day",
+    limit: int = Query(default=30, ge=1, le=100),
+) -> PublisherRankingResponse:
+    """发单榜（按发单金额，排除已取消/已退款订单）。"""
+    svc = get_dashboard_service(db)
+    return await svc.get_publisher_ranking(period=period, limit=limit)
 
 
 @router.get(

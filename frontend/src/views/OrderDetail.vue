@@ -44,6 +44,8 @@ const siteStore = useSiteStore()
 const canPublish = computed(() => authStore.canPublish)
 const canAccept = computed(() => authStore.canAccept)
 const publishApplyEnabled = computed(() => siteStore.settings.publish_permission_apply_enabled !== false)
+// 后台可编辑的「申请平台介入」弹窗提示；空串表示前台不显示。
+const interventionNoticeHtml = computed(() => siteStore.settings.intervention_notice_html || '')
 
 const errorMessage = ref('')
 const successMessage = ref('')
@@ -2640,9 +2642,12 @@ onUnmounted(() => {
       <div v-if="showDisputeModal" class="modal-scrim" @click.self="!actionLoading && (showDisputeModal = false)">
         <div class="modal-card" role="dialog" aria-modal="true" aria-label="申请平台介入">
           <h3 class="text-lg font-semibold text-ink-1">申请平台介入</h3>
-          <p class="mt-3 text-sm leading-6 text-ink-2">
-            提交后平台将介入处理，请简要说明情况（原因可选，最多 500 字）。
-          </p>
+          <!-- 提示文案由后台站点设置控制（后端已清洗 HTML）；留空则不显示 -->
+          <div
+            v-if="interventionNoticeHtml"
+            class="announcement-content mt-3 text-sm leading-6 text-ink-2"
+            v-html="interventionNoticeHtml"
+          ></div>
           <div class="mt-4">
             <label class="label" for="dispute-reason">争议原因（可选）</label>
             <textarea
