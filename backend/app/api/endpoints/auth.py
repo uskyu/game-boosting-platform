@@ -147,6 +147,9 @@ def _wechat_ticket_redirect(
     mode: str,
     redirect: str,
     device_id: str | None,
+    *,
+    token_version: int,
+    sid: str | None = None,
 ) -> RedirectResponse:
     safe_redirect = wechat_auth_service.normalize_redirect(redirect)
     ticket = wechat_auth_service.build_ticket_token(
@@ -154,6 +157,8 @@ def _wechat_ticket_redirect(
         mode=mode,
         redirect=safe_redirect,
         device_id=device_id,
+        token_version=token_version,
+        sid=sid,
     )
     response = _wechat_redirect(
         "/wechat/complete", {"mode": mode, "redirect": safe_redirect}
@@ -612,11 +617,14 @@ async def wechat_authorize(
     db: DatabaseSession,
 ) -> WechatAuthorizeResponse:
     await _require_wechat_enabled(db)
-    state = wechat_auth_service.build_state_token(
+    state_token = wechat_auth_service.build_state_token(
         mode=payload.mode,
         redirect=payload.redirect,
         device_id=payload.device_id,
     )
+    # URL state 只用 32 位摘要；完整上下文放 HttpOnly Cookie，规避微信
+    # qrconnect 对 state 长度/字符集的潜在限制。
+    state = wechat_auth_service.state_url_value(state_token)
     params = urlencode(
         {
             "appid": settings.WECHAT_APP_ID,
@@ -630,7 +638,7 @@ async def wechat_authorize(
     wechat_auth_service.set_wechat_cookie(
         response,
         wechat_auth_service.STATE_COOKIE,
-        state,
+        state_token,
         max_age=settings.WECHAT_STATE_TTL_SECONDS,
     )
     return WechatAuthorizeResponse(
@@ -653,6 +661,7 @@ async def wechat_bind_authorize(
     payload: WechatBindAuthorizeRequest,
     response: Response,
     current_user: CurrentUser,
+    current_sid: CurrentSessionId,
     db: DatabaseSession,
 ) -> WechatAuthorizeResponse:
     await _require_wechat_enabled(db)
@@ -670,12 +679,15 @@ async def wechat_bind_authorize(
             detail="当前密码错误",
         )
 
-    state = wechat_auth_service.build_state_token(
+    state_token = wechat_auth_service.build_state_token(
         mode="bind",
         redirect=payload.redirect,
         device_id=payload.device_id,
         user_id=current_user.id,
+        token_version=current_user.token_version,
+        sid=current_sid,
     )
+    state = wechat_auth_service.state_url_value(state_token)
     params = urlencode(
         {
             "appid": settings.WECHAT_APP_ID,
@@ -689,7 +701,7 @@ async def wechat_bind_authorize(
     wechat_auth_service.set_wechat_cookie(
         response,
         wechat_auth_service.STATE_COOKIE,
-        state,
+        state_token,
         max_age=settings.WECHAT_STATE_TTL_SECONDS,
     )
     return WechatAuthorizeResponse(
@@ -723,7 +735,9 @@ async def wechat_callback(
     if (
         not state_cookie
         or not state
-        or not secrets.compare_digest(state_cookie, state)
+        or not secrets.compare_digest(
+            wechat_auth_service.state_url_value(state_cookie), state
+        )
     ):
         return _wechat_error_redirect("/login", "state_invalid")
 
@@ -741,6 +755,10 @@ async def wechat_callback(
 
     if not code:
         return _wechat_error_redirect(error_target, "code_invalid")
+
+    # 先释放读站点设置的事务连接，再发起微信 HTTP；否则微信接口慢时会把
+    # 数据库连接池里的连接一直占住。后续绑定/换票会开启新事务。
+    await db.commit()
 
     try:
         identity = await wechat_auth_service.exchange_code_and_fetch_profile(code)
@@ -765,6 +783,22 @@ async def wechat_callback(
         if user is None or not user.is_active:
             return _wechat_error_redirect("/profile", "account_disabled")
 
+        # 绑定 state 必须仍绑定在发起时的密码版本和当前设备会话上：
+        # 管理员重置/用户改密后 token_version 已变，旧二维码不能继续绑定。
+        try:
+            expected_version = int(state_payload.get("token_version"))
+        except (TypeError, ValueError):
+            return _wechat_error_redirect("/profile", "state_invalid")
+        if expected_version != user.token_version:
+            return _wechat_error_redirect("/profile", "state_invalid")
+        bind_sid = state_payload.get("sid")
+        if (
+            not bind_sid
+            or await user_session_service.get_valid_session(db, bind_sid, user_id)
+            is None
+        ):
+            return _wechat_error_redirect("/profile", "state_invalid")
+
         existing_openid = await wechat_auth_service.get_binding_by_openid(
             db, identity.openid
         )
@@ -773,7 +807,12 @@ async def wechat_callback(
                 # 重复扫码：同一账号同一微信视为成功，不发第二张绑定。
                 await wechat_auth_service.touch_wechat_login(db, existing_openid)
                 return _wechat_ticket_redirect(
-                    user_id, "bind", redirect, state_payload.get("device_id")
+                    user_id,
+                    "bind",
+                    redirect,
+                    state_payload.get("device_id"),
+                    token_version=user.token_version,
+                    sid=bind_sid,
                 )
             return _wechat_error_redirect("/profile", "wechat_already_bound")
 
@@ -787,7 +826,12 @@ async def wechat_callback(
             return _wechat_error_redirect("/profile", exc.code)
         await wechat_auth_service.touch_wechat_login(db, binding)
         return _wechat_ticket_redirect(
-            user_id, "bind", redirect, state_payload.get("device_id")
+            user_id,
+            "bind",
+            redirect,
+            state_payload.get("device_id"),
+            token_version=user.token_version,
+            sid=bind_sid,
         )
 
     # 登录/注册模式：先判断这个微信是否已绑定账号。绑定过就直接登录；
@@ -799,7 +843,11 @@ async def wechat_callback(
             return _wechat_error_redirect("/login", "account_disabled")
         await wechat_auth_service.touch_wechat_login(db, binding)
         return _wechat_ticket_redirect(
-            user.id, "login", redirect, state_payload.get("device_id")
+            user.id,
+            "login",
+            redirect,
+            state_payload.get("device_id"),
+            token_version=user.token_version,
         )
 
     return _wechat_pending_redirect(identity, mode, redirect)
@@ -970,19 +1018,41 @@ async def wechat_exchange(
             detail={"code": "account_disabled", "message": "账户已被禁用"},
         )
 
+    # ticket 必须仍属于签发时的密码版本；改密码/管理员重置后旧 ticket 立即失效。
+    try:
+        ticket_version = int(ticket_payload.get("token_version"))
+    except (TypeError, ValueError):
+        raise _ticket_expired() from None
+    if ticket_version != user.token_version:
+        raise _ticket_expired()
+
     binding = await wechat_auth_service.get_binding_by_user(db, user.id)
     if binding is None:
         # 回调后、换票前被解绑/管理员重置：ticket 立即失效，不能继续签发登录态。
         raise _ticket_expired()
     await wechat_auth_service.touch_wechat_login(db, binding)
 
-    session, revoked_sids = await user_session_service.start_session(
-        db,
-        user,
-        device_id=ticket_payload.get("device_id"),
-        user_agent=request.headers.get("user-agent"),
-        ip_address=client_ip_from_request(request),
-    )
+    mode = ticket_payload.get("mode")
+    revoked_sids: list[str] = []
+    if mode == "bind":
+        # 绑定换票复用发起绑定时的当前设备会话，不再新占设备名额、
+        # 也不轮换 sid（避免同浏览器其他标签页的旧令牌突然失效）。
+        bind_sid = ticket_payload.get("sid")
+        session = (
+            await user_session_service.get_valid_session(db, bind_sid, user.id)
+            if bind_sid
+            else None
+        )
+        if session is None:
+            raise _ticket_expired()
+    else:
+        session, revoked_sids = await user_session_service.start_session(
+            db,
+            user,
+            device_id=ticket_payload.get("device_id"),
+            user_agent=request.headers.get("user-agent"),
+            ip_address=client_ip_from_request(request),
+        )
     await _close_revoked_sessions(user.id, revoked_sids)
 
     tokens = get_user_service(db).create_tokens(

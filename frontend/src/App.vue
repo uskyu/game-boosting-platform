@@ -450,6 +450,9 @@ watch(
 )
 
 function handleAppVisibility() {
+  // 微信回调页由 exchange/register 自己换票，旧令牌的 /auth/me 不能在这里
+  // 抢先返回 401 把新会话清掉。
+  if (route.meta.skipAuthBootstrap) return
   if (document.visibilityState !== 'visible' || !authStore.isAuthenticated) return
   // 恢复前台时同时检查 WS 活性：仍 OPEN 但 pong 超时的半开连接会被替换；
   // healthy 连接保持不动，focus/visibility 双事件不会创建重复 socket。
@@ -472,7 +475,8 @@ onMounted(() => {
   // 兜底自愈：公共页/深链冷加载时路由守卫不一定触发会话恢复，这里补一次
   // initialize（内部有并发去重，与守卫的 fetchCurrentUser 互不冲突）。
   // 修复"带着有效登录凭证打开站点却停在未登录态"。
-  if (!authStore.isAuthenticated) {
+  // 微信回调页除外：旧令牌 /auth/me 的 401 会清掉 exchange 刚写入的新令牌。
+  if (!authStore.isAuthenticated && !route.meta.skipAuthBootstrap) {
     authStore.initialize().catch(() => {})
   }
   document.addEventListener('visibilitychange', handleAppVisibility)

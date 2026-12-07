@@ -247,7 +247,10 @@ onMounted(async () => {
       <div class="cyber-divider"></div>
 
       <div class="grid gap-3 sm:grid-cols-2">
-        <router-link to="/register" class="btn-secondary w-full py-3">
+        <router-link
+          :to="{ name: 'register', query: route.query.redirect ? { redirect: route.query.redirect } : {} }"
+          class="btn-secondary w-full py-3"
+        >
           {{ copy.createAccount }}
         </router-link>
         <router-link to="/" class="btn-ghost w-full py-3">

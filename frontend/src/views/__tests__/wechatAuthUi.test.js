@@ -22,6 +22,7 @@ function slice(source, startMarker, endMarker) {
 }
 
 const adminSettingsSource = read('../../components/admin/AdminSiteSettings.vue')
+const appSource = read('../../App.vue')
 const siteStoreSource = read('../../stores/site.js')
 const loginSource = read('../LoginView.vue')
 const registerSource = read('../RegisterView.vue')
@@ -83,7 +84,7 @@ describe('微信扫码 UI 契约', () => {
     expect(registerSource).toMatch(/v-if="wechatEnabled"/)
     expect(registerSource).toMatch(/微信扫码注册/)
     expect(registerSource).toMatch(
-      /authStore\.wechatAuthorize\(\{ mode: 'register', redirect: '\/' \}\)/,
+      /authStore\.wechatAuthorize\(\{[\s\S]{0,80}mode: 'register',[\s\S]{0,80}redirect: safeInternalRedirect\(route\.query\.redirect, '\/'\)/,
     )
     expect(registerSource).toMatch(/shouldRedirectWechatOnMobile\(\)/)
     expect(registerSource).toMatch(/window\.location\.href = result\.data\.authorize_url/)
@@ -91,13 +92,18 @@ describe('微信扫码 UI 契约', () => {
   })
 
   it('registers both public callback pages without guest meta', () => {
-    expect(routerSource).toMatch(/path: '\/wechat\/register'[\s\S]{0,100}name: 'wechat-register'[\s\S]{0,120}meta: \{ title: '微信注册' \}/)
-    expect(routerSource).toMatch(/path: '\/wechat\/complete'[\s\S]{0,100}name: 'wechat-complete'[\s\S]{0,120}meta: \{ title: '微信授权' \}/)
-
     const registerRoute = slice(routerSource, "path: '/wechat/register'", "path: '/wechat/complete'")
     const completeRoute = slice(routerSource, "path: '/wechat/complete'", "path: '/orders'")
+    expect(registerRoute).toMatch(/name: 'wechat-register'/)
+    expect(completeRoute).toMatch(/name: 'wechat-complete'/)
     expect(registerRoute).not.toMatch(/guest:\s*true/)
     expect(completeRoute).not.toMatch(/guest:\s*true/)
+    expect(registerRoute).toMatch(/meta: \{ title: '微信注册', skipAuthBootstrap: true \}/)
+    expect(completeRoute).toMatch(/meta: \{ title: '微信授权', skipAuthBootstrap: true \}/)
+    // 已登录用户带 wechat_error 返回登录页时必须放行，否则绑定失败原因被 guest 守卫吞掉。
+    expect(routerSource).toMatch(/to\.meta\.guest && authStore\.isAuthenticated && !to\.query\.wechat_error/)
+    // App 冷启动兜底也不能在换票前用旧令牌拉 /auth/me。
+    expect(appSource).toMatch(/!route\.meta\.skipAuthBootstrap/)
   })
 
   it('requires the WeChat register page to fetch pending identity, validate fields, and defer account creation', () => {
@@ -107,6 +113,8 @@ describe('微信扫码 UI 契约', () => {
     expect(wechatRegisterSource).toMatch(/WECHAT_PASSWORD_RULE_TEXT/)
     expect(wechatRegisterSource).toMatch(/WECHAT_PASSWORD_MISMATCH_TEXT/)
     expect(wechatRegisterSource).toMatch(/isValidEmail/)
+    expect(wechatRegisterSource).toMatch(/usernameValid/)
+    expect(wechatRegisterSource).toMatch(/wechatErrorText\(result\.code, result\.error\)/)
     expect(wechatRegisterSource).toMatch(/id="wechat-register-email"/)
     expect(wechatRegisterSource).toMatch(/id="wechat-register-username"/)
     expect(wechatRegisterSource).toMatch(/id="wechat-register-password"/)
@@ -136,6 +144,8 @@ describe('微信扫码 UI 契约', () => {
     expect(wechatCompleteSource).toMatch(/router\.replace\(successTarget\(\)\)/)
     expect(wechatCompleteSource).toMatch(/返回登录/)
     expect(wechatCompleteSource).toMatch(/返回首页/)
+    expect(wechatCompleteSource).toMatch(/@click="complete"/)
+    expect(wechatCompleteSource).toMatch(/返回个人中心/)
   })
 
   it('places the profile binding card after profile data and before booster tags', () => {
@@ -172,13 +182,13 @@ describe('微信扫码 UI 契约', () => {
     expect(loadBlock).toMatch(/if \(scriptPromise\) return scriptPromise/)
     expect(loadBlock).toMatch(/script\.src = WX_LOGIN_SCRIPT_URL/)
 
-    expect(qrModalSource).toMatch(/new window\.WxLogin\(\{/)
+    expect(qrModalSource).toMatch(/new window\.WxLogin\(wxOptions\)/)
     for (const field of [
       'self_redirect: false',
       'id: containerId.value',
       'appid: props.config.appid',
       'scope:',
-      'redirect_uri: props.config.redirect_uri',
+      'redirect_uri: encodeURIComponent(props.config.redirect_uri)',
       'state: props.config.state',
       "style: 'black'",
       'stylelite: 1',
@@ -187,6 +197,8 @@ describe('微信扫码 UI 契约', () => {
     }
     expect(qrModalSource).toMatch(/打开微信扫码页/)
     expect(qrModalSource).toMatch(/clearContainer\(\)/)
+    expect(qrModalSource).toMatch(/onQRcodeReady/)
+    expect(qrModalSource).toMatch(/onCleanup/)
     expect(qrModalSource).not.toMatch(/AppSecret|app_secret|appsecret/i)
   })
 

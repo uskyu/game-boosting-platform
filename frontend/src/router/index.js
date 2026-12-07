@@ -38,13 +38,15 @@ const routes = [
     path: '/wechat/register',
     name: 'wechat-register',
     component: () => import('@/views/WechatRegisterView.vue'),
-    meta: { title: '微信注册' },
+    // 回调页自己负责 pending/register 换票，不能再让路由守卫先用旧令牌
+    // 拉 /auth/me，否则旧会话 401 会把刚换到的新令牌清掉。
+    meta: { title: '微信注册', skipAuthBootstrap: true },
   },
   {
     path: '/wechat/complete',
     name: 'wechat-complete',
     component: () => import('@/views/WechatCompleteView.vue'),
-    meta: { title: '微信授权' },
+    meta: { title: '微信授权', skipAuthBootstrap: true },
   },
   {
     // “我的订单”入口（不在主导航，从用户区 /profile 进入）
@@ -239,19 +241,23 @@ router.beforeEach(async (to, from, next) => {
   // 发单权限判定直接复用，避免同一导航重复请求。
   let userRefreshedForNavigation = false
 
-  if (!authStore.accessToken && authStore.refreshToken && !authStore.user) {
-    // 冷加载时 access 已过期/丢失但 refresh 还在：先恢复会话再判断，
-    // 否则带着有效凭证访问受保护页会被误踹到登录页（"不自动登录"）。
-    await authStore.initialize()
-    userRefreshedForNavigation = true
-  } else if (authStore.accessToken && !authStore.user) {
-    if (to.meta.adminOnly || to.meta.guest || to.meta.requiresPublishPermission) {
-      // admin 判定 / 已登录访问登录页 / 发单权限判定需要准确身份，保持阻塞等待
-      await authStore.fetchCurrentUser()
+  // 微信回调页由 wechatExchange/wechatRegister 自己换票；这里禁止用旧令牌
+  // 发起 /auth/me，避免旧 sid 先返回 401 后把刚换到的新登录态清掉。
+  if (!to.meta.skipAuthBootstrap) {
+    if (!authStore.accessToken && authStore.refreshToken && !authStore.user) {
+      // 冷加载时 access 已过期/丢失但 refresh 还在：先恢复会话再判断，
+      // 否则带着有效凭证访问受保护页会被误踹到登录页（"不自动登录"）。
+      await authStore.initialize()
       userRefreshedForNavigation = true
-    } else {
-      // 普通页面不阻塞渲染：后台补全用户信息；会话失效由 401 拦截器兜底（刷新令牌或跳登录）
-      authStore.fetchCurrentUser()
+    } else if (authStore.accessToken && !authStore.user) {
+      if (to.meta.adminOnly || to.meta.guest || to.meta.requiresPublishPermission) {
+        // admin 判定 / 已登录访问登录页 / 发单权限判定需要准确身份，保持阻塞等待
+        await authStore.fetchCurrentUser()
+        userRefreshedForNavigation = true
+      } else {
+        // 普通页面不阻塞渲染：后台补全用户信息；会话失效由 401 拦截器兜底（刷新令牌或跳登录）
+        authStore.fetchCurrentUser()
+      }
     }
   }
 
@@ -281,7 +287,9 @@ router.beforeEach(async (to, from, next) => {
     }
   }
 
-  if (to.meta.guest && authStore.isAuthenticated) {
+  // 已登录用户也可能是微信绑定失败后被后端带到 /login?wechat_error=...：
+  // 放行这一次，让登录页把失败原因显示出来，而不是静默跳回首页。
+  if (to.meta.guest && authStore.isAuthenticated && !to.query.wechat_error) {
     next({ name: 'home' })
     return
   }

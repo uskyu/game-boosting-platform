@@ -374,6 +374,9 @@ async def test_wechat_authorize_login_and_register_with_state_cookie(
         assert data["scope"] == "snsapi_login"
         assert data["expires_in"] == settings.WECHAT_STATE_TTL_SECONDS
         assert state == data["state"]
+        # URL state 必须是短 hex 摘要，不能把长 JWT 放进微信 state 参数。
+        assert len(state) == 32
+        assert all(ch in "0123456789abcdef" for ch in state)
 
         query = parse_qs(urlparse(data["authorize_url"]).query)
         assert query["appid"] == [TEST_APPID]
@@ -642,10 +645,16 @@ async def test_wechat_bind_requires_password_and_then_binds(
         device_id="dev-bind",
         token=token,
     )
-    payload = wechat_auth_service.decode_state_token(data["state"])
+    # data["state"] 现在是 32 位 URL 摘要；完整上下文在 HttpOnly Cookie。
+    state_cookie = client.cookies.get(wechat_auth_service.STATE_COOKIE)
+    assert state_cookie is not None
+    assert wechat_auth_service.state_url_value(state_cookie) == data["state"]
+    payload = wechat_auth_service.decode_state_token(state_cookie)
     assert payload is not None
     assert payload["mode"] == "bind"
     assert payload["user_id"] == token["user"]["id"]
+    assert payload["token_version"] == 0
+    assert payload["sid"] == verify_token(token["access_token"])["sid"]
     # 绑定换票必须复用当前浏览器设备会话，不能多占一个设备名额。
     assert payload["device_id"] == "dev-bind"
 
@@ -674,9 +683,11 @@ async def test_wechat_bind_requires_password_and_then_binds(
     ).scalar_one()
     assert binding.openid == "openid-bind-success"
 
+    current_sid = verify_token(token["access_token"])["sid"]
     exchange = await client.post("/auth/wechat/exchange")
     assert exchange.status_code == 200, exchange.text
     assert exchange.json()["access_token"]
+    assert verify_token(exchange.json()["access_token"])["sid"] == current_sid
     assert (
         _cookie_header(exchange, wechat_auth_service.TICKET_COOKIE) is not None
     )
@@ -689,6 +700,35 @@ async def test_wechat_bind_requires_password_and_then_binds(
     assert body["bound"] is True
     assert body["nickname"] == "微信玩家"
     assert body["enabled"] is True
+
+
+async def test_wechat_bind_state_invalidated_by_password_version_change(
+    client: AsyncClient,
+    wechat_enabled,
+    registered_user: dict,
+    db_session: AsyncSession,
+    monkeypatch,
+):
+    """绑定扫码后、回调前账号改密/被管理员重置：旧二维码不能继续绑定。"""
+    data, state = await _authorize(
+        client,
+        current_password="TestPass123",
+        redirect="/profile",
+        token=registered_user,
+    )
+    user = (
+        await db_session.execute(
+            select(User).where(User.id == registered_user["user"]["id"])
+        )
+    ).scalar_one()
+    user.token_version += 1
+    await db_session.commit()
+
+    _mock_identity(monkeypatch, openid="openid-after-password-change")
+    callback = await _callback(client, state)
+    assert callback.status_code == 302
+    assert callback.headers["location"] == "/profile?wechat_error=state_invalid"
+    assert await _count(db_session, UserWechatBinding) == 0
 
 
 async def test_wechat_openid_bound_to_another_user_is_rejected(

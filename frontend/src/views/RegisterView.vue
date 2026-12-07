@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import AuthShell from '@/components/auth/AuthShell.vue'
 import WechatQrModal from '@/components/WechatQrModal.vue'
@@ -9,8 +9,9 @@ import { useGamesStore } from '@/stores/games'
 import { useSiteStore } from '@/stores/site'
 import { PAGE_BACKGROUNDS } from '@/data/gameImages'
 import { getGamePlatformLabel, getGameServiceTypes, resolveGameVisual } from '@/utils/gameCatalog'
-import { shouldRedirectWechatOnMobile } from '@/utils/wechat'
+import { safeInternalRedirect, shouldRedirectWechatOnMobile } from '@/utils/wechat'
 
+const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const gamesStore = useGamesStore()
@@ -179,7 +180,10 @@ async function handleWechatRegister() {
   errorMessage.value = ''
   wechatAuthorizeLoading.value = true
   try {
-    const result = await authStore.wechatAuthorize({ mode: 'register', redirect: '/' })
+    const result = await authStore.wechatAuthorize({
+      mode: 'register',
+      redirect: safeInternalRedirect(route.query.redirect, '/'),
+    })
     if (!result.success) {
       errorMessage.value = result.error
       return

@@ -35,6 +35,7 @@ const retryingPending = ref(false)
 const avatarText = computed(() => (pending.value?.nickname || '微').slice(0, 1).toUpperCase())
 
 const emailValid = computed(() => isValidEmail(email.value))
+const usernameValid = computed(() => username.value.trim().length >= 2)
 
 const passwordError = computed(() => {
   if (password.value && !isStrongPassword(password.value)) {
@@ -48,7 +49,7 @@ const passwordError = computed(() => {
 
 const isFormValid = computed(() => (
   emailValid.value
-  && username.value.trim() !== ''
+  && usernameValid.value
   && isStrongPassword(password.value)
   && password.value === confirmPassword.value
 ))
@@ -110,7 +111,7 @@ async function handleRegister() {
       router.push(safeInternalRedirect(route.query.redirect, '/'))
       return
     }
-    submitError.value = result.error
+    submitError.value = wechatErrorText(result.code, result.error)
     emailTaken.value = looksLikeEmailTaken(result)
     if (result.code === 'wechat_pending_expired') {
       pendingExpired.value = true
@@ -209,7 +210,8 @@ onMounted(loadPending)
               maxlength="50"
               required
             />
-            <p class="helper-text">已按微信昵称预填，可修改。</p>
+            <p v-if="!usernameValid" class="helper-text !text-danger">用户名至少需要 2 个字符。</p>
+            <p v-else class="helper-text">已按微信昵称预填，可修改。</p>
           </div>
 
           <div>

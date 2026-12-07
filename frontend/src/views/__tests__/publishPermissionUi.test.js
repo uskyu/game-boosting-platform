@@ -179,7 +179,7 @@ describe('发单权限 UI 契约', () => {
     expect(routerSource).toMatch(/to\.meta\.adminOnly \|\| to\.meta\.guest \|\| to\.meta\.requiresPublishPermission/)
     // 冷加载分支拉过 /auth/me 后记录复用标记，避免同一导航重复请求
     expect(routerSource).toMatch(/userRefreshedForNavigation/)
-    const guard = slice(routerSource, 'if (to.meta.requiresPublishPermission) {', 'if (to.meta.guest && authStore.isAuthenticated)')
+    const guard = slice(routerSource, 'if (to.meta.requiresPublishPermission) {', 'if (to.meta.guest && authStore.isAuthenticated && !to.query.wechat_error)')
     expect(guard).toMatch(/if \(!userRefreshedForNavigation\) \{[\s\S]{0,120}await authStore\.fetchCurrentUser\(\)/)
     expect(guard).toMatch(/if \(!authStore\.user \|\| !authStore\.canPublish\)/)
     expect(guard).toMatch(/next\(\{ name: 'publish-permission', query: \{ redirect: to\.fullPath \} \}\)/)

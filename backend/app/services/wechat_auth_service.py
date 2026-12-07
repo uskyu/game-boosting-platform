@@ -9,6 +9,7 @@
 - 微信 userinfo 失败不阻塞登录：昵称/头像留空，凭 openid 仍可完成认证。
 """
 
+import hashlib
 import logging
 import secrets
 from dataclasses import dataclass
@@ -277,9 +278,15 @@ def build_state_token(
     redirect: str,
     device_id: str | None = None,
     user_id: int | None = None,
+    token_version: int | None = None,
+    sid: str | None = None,
     ttl: int | None = None,
 ) -> str:
-    """签发扫码 state（写入 HttpOnly Cookie，回调时比对）。"""
+    """签发扫码上下文（完整 token 只写入 HttpOnly Cookie）。
+
+    URL 里的 ``state`` 不再直接使用这个长 JWT，而是用 :func:`state_url_value`
+    生成的 32 位摘要，避免微信 qrconnect 对 state 长度/字符集的潜在限制。
+    """
     ttl_seconds = settings.WECHAT_STATE_TTL_SECONDS if ttl is None else ttl
     payload: dict = {
         "mode": mode,
@@ -290,7 +297,16 @@ def build_state_token(
         payload["device_id"] = cleaned_device
     if user_id is not None:
         payload["user_id"] = int(user_id)
+    if token_version is not None:
+        payload["token_version"] = int(token_version)
+    if sid:
+        payload["sid"] = str(sid)[:64]
     return _encode_token(payload, ttl_seconds, _STATE_TOKEN_TYPE)
+
+
+def state_url_value(state_token: str) -> str:
+    """把完整 state 上下文映射成短且微信安全的 URL state（32 位十六进制）。"""
+    return hashlib.sha256(state_token.encode("utf-8")).hexdigest()[:32]
 
 
 def decode_state_token(token: str | None) -> dict | None:
@@ -319,6 +335,8 @@ def build_ticket_token(
     mode: str,
     redirect: str,
     device_id: str | None = None,
+    token_version: int | None = None,
+    sid: str | None = None,
     ttl: int | None = None,
 ) -> str:
     """扫码成功后的一次性换票凭证（Cookie 交给前端完成登录/绑定）。"""
@@ -331,6 +349,10 @@ def build_ticket_token(
     cleaned_device = (device_id or "").strip()[:64]
     if cleaned_device:
         payload["device_id"] = cleaned_device
+    if token_version is not None:
+        payload["token_version"] = int(token_version)
+    if sid:
+        payload["sid"] = str(sid)[:64]
     return _encode_token(payload, ttl_seconds, _TICKET_TOKEN_TYPE)
 
 

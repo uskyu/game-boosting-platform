@@ -23,6 +23,9 @@ const containerEl = ref(null)
 const loadState = ref('idle')
 let loadTimer = null
 let listening = false
+// 官方 WxLogin 会在 options 上挂 onCleanup/onQRcodeReady；保留 options 才能在
+// 关闭弹窗时移除它注册的 window.message 监听，并等二维码真正 ready 再判定成功。
+let wxOptions = null
 
 const fallbackUrl = computed(() => props.config?.authorize_url || '')
 
@@ -63,6 +66,14 @@ function clearContainer() {
     clearTimeout(loadTimer)
     loadTimer = null
   }
+  if (wxOptions?.onCleanup) {
+    try {
+      wxOptions.onCleanup()
+    } catch {
+      // 官方 SDK 的清理函数不应阻断弹窗关闭
+    }
+  }
+  wxOptions = null
   if (containerEl.value) {
     containerEl.value.innerHTML = ''
   }
@@ -74,19 +85,33 @@ function mountWxLogin() {
 
   try {
     // 官方 wxLogin.js 会在 id 对应的容器内注入扫码 iframe。
-    // 只传后端下发的公开配置（appid/scope/redirect_uri/state）。
-    new window.WxLogin({
+    // 官方 SDK 直接把它拼进 qrconnect query，因此 redirect_uri 必须在这里
+    // 做 URL 编码；否则以后回调 URI 带 query 时会被截断。
+    wxOptions = {
       self_redirect: false,
       id: containerId.value,
       appid: props.config.appid,
       scope: props.config.scope || 'snsapi_login',
-      redirect_uri: props.config.redirect_uri,
+      redirect_uri: encodeURIComponent(props.config.redirect_uri),
       state: props.config.state,
       style: 'black',
       stylelite: 1,
-    })
-    loadState.value = 'ready'
+      onQRcodeReady: () => {
+        // 二维码真正 ready 才撤掉 loading 和超时兜底；iframe 被拦截时会走 fallback。
+        if (!props.visible) return
+        if (loadTimer) {
+          clearTimeout(loadTimer)
+          loadTimer = null
+        }
+        loadState.value = 'ready'
+      },
+    }
+    new window.WxLogin(wxOptions)
   } catch {
+    if (loadTimer) {
+      clearTimeout(loadTimer)
+      loadTimer = null
+    }
     loadState.value = 'fallback'
   }
 }
@@ -101,7 +126,10 @@ async function initQr() {
 
   loadState.value = 'loading'
   loadTimer = setTimeout(() => {
-    if (loadState.value === 'loading') loadState.value = 'fallback'
+    if (loadState.value === 'loading') {
+      loadState.value = 'fallback'
+      loadTimer = null
+    }
   }, LOAD_TIMEOUT_MS)
 
   try {
@@ -110,12 +138,11 @@ async function initQr() {
     await nextTick()
     mountWxLogin()
   } catch {
-    if (props.visible) loadState.value = 'fallback'
-  } finally {
     if (loadTimer) {
       clearTimeout(loadTimer)
       loadTimer = null
     }
+    if (props.visible) loadState.value = 'fallback'
   }
 }
 
