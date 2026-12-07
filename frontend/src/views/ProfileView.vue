@@ -1,14 +1,18 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import BoosterTagBadge from '@/components/BoosterTagBadge.vue'
+import PasswordConfirmModal from '@/components/PasswordConfirmModal.vue'
+import WechatQrModal from '@/components/WechatQrModal.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useBoosterTagsStore } from '@/stores/boosterTags'
 import { useWalletStore } from '@/stores/wallet'
-import { formatPrice } from '@/utils/display'
+import { formatDateTime, formatPrice } from '@/utils/display'
 import { getUserRoleMeta } from '@/utils/order'
+import { shouldRedirectWechatOnMobile, wechatErrorText } from '@/utils/wechat'
 
+const route = useRoute()
 const router = useRouter()
 
 const authStore = useAuthStore()
@@ -60,6 +64,31 @@ const changingPassword = ref(false)
 const selectedBoosterTagId = ref('')
 const boosterTagMessage = ref({ type: '', text: '' })
 const savingBoosterTag = ref(false)
+
+// 微信绑定：状态卡按接口返回 enabled/bound 展示；关闭总开关后仍允许已绑定
+// 用户查看状态并解除绑定，但不再出现新的绑定入口。
+const wechatBinding = ref(null)
+const wechatBindingError = ref('')
+const wechatMessage = ref({ type: '', text: '' })
+const bindPasswordVisible = ref(false)
+const bindPasswordLoading = ref(false)
+const bindPasswordError = ref('')
+const bindQrVisible = ref(false)
+const bindQrConfig = ref(null)
+const unbindPasswordVisible = ref(false)
+const unbindPasswordLoading = ref(false)
+const unbindPasswordError = ref('')
+
+const wechatAvatarText = computed(() => (wechatBinding.value?.nickname || '微').slice(0, 1).toUpperCase())
+
+const showWechatCard = computed(() => {
+  if (wechatBinding.value) {
+    return wechatBinding.value.bound
+      || wechatBinding.value.enabled
+      || Boolean(wechatMessage.value.text)
+  }
+  return Boolean(wechatBindingError.value || wechatMessage.value.text)
+})
 
 // 公开标签按 group_name 分组；空分组归入「未分组」，保持后端排序。
 const boosterTagGroups = computed(() => {
@@ -120,6 +149,90 @@ function messageClass(type) {
   return 'message-info'
 }
 
+function consumeWechatQuery() {
+  let message = null
+  if (route.query.wechat === 'bound') {
+    message = { type: 'success', text: '微信绑定成功，之后可使用微信扫码登录。' }
+  } else if (typeof route.query.wechat_error === 'string' && route.query.wechat_error) {
+    message = { type: 'error', text: wechatErrorText(route.query.wechat_error) }
+  }
+  if (!message) return
+
+  wechatMessage.value = message
+  const query = { ...route.query }
+  delete query.wechat
+  delete query.wechat_error
+  // 清掉回调参数，避免刷新页面时重复展示同一条提示。
+  router.replace({ path: route.path, query })
+}
+
+async function loadWechatBinding() {
+  wechatBindingError.value = ''
+  const result = await authStore.fetchWechatBinding()
+  if (result.success) {
+    wechatBinding.value = result
+  } else {
+    wechatBinding.value = null
+    wechatBindingError.value = result.error || '微信绑定状态加载失败'
+  }
+}
+
+function openBindWechat() {
+  if (!wechatBinding.value?.enabled) {
+    wechatMessage.value = { type: 'error', text: '微信登录功能未开启，暂时无法绑定。' }
+    return
+  }
+  bindPasswordError.value = ''
+  bindPasswordVisible.value = true
+}
+
+async function confirmBindWechat(password) {
+  bindPasswordError.value = ''
+  bindPasswordLoading.value = true
+  try {
+    const result = await authStore.wechatBindAuthorize(password, '/profile')
+    if (!result.success) {
+      bindPasswordError.value = wechatErrorText(result.code, result.error)
+      return
+    }
+    if (!result.data?.authorize_url) {
+      bindPasswordError.value = '微信绑定暂不可用，请稍后重试。'
+      return
+    }
+    bindPasswordVisible.value = false
+    if (shouldRedirectWechatOnMobile()) {
+      window.location.href = result.data.authorize_url
+      return
+    }
+    bindQrConfig.value = result.data
+    bindQrVisible.value = true
+  } finally {
+    bindPasswordLoading.value = false
+  }
+}
+
+function openUnbindWechat() {
+  unbindPasswordError.value = ''
+  unbindPasswordVisible.value = true
+}
+
+async function confirmUnbindWechat(password) {
+  unbindPasswordError.value = ''
+  unbindPasswordLoading.value = true
+  try {
+    const result = await authStore.wechatUnbind(password)
+    if (!result.success) {
+      unbindPasswordError.value = wechatErrorText(result.code, result.error)
+      return
+    }
+    unbindPasswordVisible.value = false
+    wechatMessage.value = { type: 'success', text: result.message || '已解除微信绑定。' }
+    await loadWechatBinding()
+  } finally {
+    unbindPasswordLoading.value = false
+  }
+}
+
 function resetProfileForm() {
   profileForm.value = {
     username: user.value?.username || '',
@@ -176,6 +289,8 @@ async function changePassword() {
 
 onMounted(async () => {
   resetProfileForm()
+  consumeWechatQuery()
+  loadWechatBinding()
   // 可用余额仅作展示，获取失败静默跳过
   walletStore.fetchWallet()
   if (user.value?.role !== 'ADMIN') {
@@ -272,6 +387,87 @@ onMounted(async () => {
             </div>
             <button class="btn-primary w-full py-3" :disabled="savingProfile">{{ savingProfile ? '保存中...' : '保存' }}</button>
           </form>
+        </article>
+
+        <article v-if="showWechatCard" class="surface-card p-6 sm:p-8">
+          <div class="flex items-center justify-between gap-4">
+            <h2 class="text-2xl font-semibold text-ink-1">账号绑定</h2>
+            <span class="text-sm text-ink-3">微信</span>
+          </div>
+
+          <div v-if="wechatMessage.text" class="mt-4" :class="messageClass(wechatMessage.type)">
+            {{ wechatMessage.text }}
+          </div>
+
+          <div v-if="wechatBindingError && !wechatBinding" class="mt-5 space-y-3">
+            <div class="message-error">{{ wechatBindingError }}</div>
+            <button type="button" class="btn-secondary !px-5 !py-2.5" @click="loadWechatBinding">重试</button>
+          </div>
+
+          <template v-else-if="wechatBinding">
+            <div v-if="wechatBinding.bound" class="info-tile mt-5">
+              <p class="info-tile__label">已绑定微信</p>
+              <div class="mt-3 flex items-center gap-3">
+                <img
+                  v-if="wechatBinding.avatar_url"
+                  :src="wechatBinding.avatar_url"
+                  alt="微信头像"
+                  class="h-12 w-12 rounded-full object-cover"
+                />
+                <div v-else class="flex h-12 w-12 items-center justify-center rounded-full bg-primary-soft text-lg font-semibold text-primary">
+                  {{ wechatAvatarText }}
+                </div>
+                <div class="min-w-0">
+                  <p class="truncate text-sm font-semibold text-ink-1">{{ wechatBinding.nickname || '微信用户' }}</p>
+                  <span class="mt-1 inline-flex rounded-full bg-success-soft px-2.5 py-0.5 text-xs font-medium text-success">已绑定</span>
+                </div>
+              </div>
+              <dl class="mt-4 grid gap-2 text-xs text-ink-3 sm:grid-cols-2">
+                <div>
+                  <dt>绑定时间</dt>
+                  <dd class="mt-0.5 text-ink-2">{{ formatDateTime(wechatBinding.bound_at) }}</dd>
+                </div>
+                <div v-if="wechatBinding.last_login_at">
+                  <dt>最近微信登录</dt>
+                  <dd class="mt-0.5 text-ink-2">{{ formatDateTime(wechatBinding.last_login_at) }}</dd>
+                </div>
+              </dl>
+            </div>
+
+            <div v-else class="info-tile mt-5">
+              <p class="info-tile__label">微信</p>
+              <p class="mt-2 text-sm leading-6 text-ink-2">
+                尚未绑定微信。绑定后可在登录页使用微信扫码登录。
+              </p>
+            </div>
+
+            <p v-if="!wechatBinding.enabled && wechatBinding.bound" class="message-warning mt-4 text-sm">
+              微信登录已关闭，可解除绑定；关闭期间无法使用微信登录。
+            </p>
+            <p v-else-if="!wechatBinding.enabled && !wechatBinding.bound" class="message-warning mt-4 text-sm">
+              微信功能未开启。
+            </p>
+
+            <div v-if="wechatBinding.enabled || wechatBinding.bound" class="mt-5 flex flex-wrap items-center gap-3">
+              <button
+                v-if="!wechatBinding.bound"
+                type="button"
+                class="btn-primary !px-5 !py-2.5"
+                @click="openBindWechat"
+              >
+                绑定微信
+              </button>
+              <button
+                v-else
+                type="button"
+                class="btn-secondary !px-5 !py-2.5 text-danger"
+                @click="openUnbindWechat"
+              >
+                解除绑定
+              </button>
+              <p class="text-xs leading-5 text-ink-3">绑定或解除前需要验证当前密码。</p>
+            </div>
+          </template>
         </article>
 
         <article v-if="user && user.role !== 'ADMIN'" class="surface-card p-6 sm:p-8">
@@ -372,4 +568,33 @@ onMounted(async () => {
       </section>
     </div>
   </div>
+
+  <PasswordConfirmModal
+    :visible="bindPasswordVisible"
+    title="绑定微信"
+    description="为保护账号安全，请先输入当前密码"
+    confirm-text="继续绑定"
+    :loading="bindPasswordLoading"
+    :error="bindPasswordError"
+    @confirm="confirmBindWechat"
+    @close="bindPasswordVisible = false"
+  />
+
+  <WechatQrModal
+    :visible="bindQrVisible"
+    :config="bindQrConfig"
+    title="绑定微信"
+    @close="bindQrVisible = false"
+  />
+
+  <PasswordConfirmModal
+    :visible="unbindPasswordVisible"
+    title="解除微信绑定"
+    description="解除后该微信将无法登录当前账号"
+    confirm-text="解除绑定"
+    :loading="unbindPasswordLoading"
+    :error="unbindPasswordError"
+    @confirm="confirmUnbindWechat"
+    @close="unbindPasswordVisible = false"
+  />
 </template>

@@ -50,6 +50,9 @@ async def update_site_settings(
     # 登录保持天数：None=不改动；只影响之后建立的登录会话
     if payload.login_session_days is not None:
         setting.login_session_days = payload.login_session_days
+    # 微信扫码登录总开关：None=不改动；显式 False 必须生效
+    if payload.wechat_auth_enabled is not None:
+        setting.wechat_auth_enabled = payload.wechat_auth_enabled
     # 标题关键词替换规则：None=不改动；[]=关闭全部替换
     if payload.order_title_replacements is not None:
         setting.order_title_replacements = [

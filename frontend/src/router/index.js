@@ -33,6 +33,20 @@ const routes = [
     meta: { title: '注册', guest: true },
   },
   {
+    // 微信授权回调完成页：公开页面，不标记 guest，避免已登录用户被守卫
+    // 提前重定向走，导致扫码绑定流程无法完成。
+    path: '/wechat/register',
+    name: 'wechat-register',
+    component: () => import('@/views/WechatRegisterView.vue'),
+    meta: { title: '微信注册' },
+  },
+  {
+    path: '/wechat/complete',
+    name: 'wechat-complete',
+    component: () => import('@/views/WechatCompleteView.vue'),
+    meta: { title: '微信授权' },
+  },
+  {
     // “我的订单”入口（不在主导航，从用户区 /profile 进入）
     path: '/orders',
     name: 'orders',

@@ -3,11 +3,13 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 
 import AuthShell from '@/components/auth/AuthShell.vue'
+import WechatQrModal from '@/components/WechatQrModal.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useGamesStore } from '@/stores/games'
 import { useSiteStore } from '@/stores/site'
 import { PAGE_BACKGROUNDS } from '@/data/gameImages'
 import { getGamePlatformLabel, getGameServiceTypes, resolveGameVisual } from '@/utils/gameCatalog'
+import { shouldRedirectWechatOnMobile } from '@/utils/wechat'
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -55,6 +57,12 @@ const captchaCode = ref('')
 const captchaImage = ref('')
 const captchaLoading = ref(false)
 const backgroundUrl = ref(PAGE_BACKGROUNDS.register)
+
+const wechatEnabled = ref(false)
+const wechatConfigured = ref(false)
+const wechatAuthorizeLoading = ref(false)
+const wechatConfig = ref(null)
+const showWechatQr = ref(false)
 
 const isLoading = computed(() => authStore.loading)
 // 后台「注册需要验证码」开关；默认开启，未拉到设置时按开启处理。
@@ -161,7 +169,44 @@ function togglePassword() {
   showPassword.value = !showPassword.value
 }
 
+async function handleWechatRegister() {
+  if (wechatAuthorizeLoading.value) return
+  if (!wechatConfigured.value) {
+    errorMessage.value = '微信登录尚未配置，请联系管理员或使用邮箱注册。'
+    return
+  }
+
+  errorMessage.value = ''
+  wechatAuthorizeLoading.value = true
+  try {
+    const result = await authStore.wechatAuthorize({ mode: 'register', redirect: '/' })
+    if (!result.success) {
+      errorMessage.value = result.error
+      return
+    }
+    if (!result.data?.authorize_url) {
+      errorMessage.value = '微信注册暂不可用，请稍后重试。'
+      return
+    }
+    if (shouldRedirectWechatOnMobile()) {
+      window.location.href = result.data.authorize_url
+      return
+    }
+    wechatConfig.value = result.data
+    showWechatQr.value = true
+  } finally {
+    wechatAuthorizeLoading.value = false
+  }
+}
+
 onMounted(async () => {
+  // 公开状态接口与站点设置/游戏目录并行；失败时保持微信入口隐藏。
+  authStore.fetchWechatStatus().then((result) => {
+    if (!result.success) return
+    wechatEnabled.value = result.enabled
+    wechatConfigured.value = result.configured
+  })
+
   // 强制刷新：后台可能刚关掉/打开注册验证码，不能沿用启动时的缓存值。
   // 设置请求失败时保留默认「开启」，避免网络抖动直接把注册表单判成不可提交。
   // 与游戏目录并行发出，验证码/主打游戏都不互相等一次跨境往返。
@@ -314,6 +359,21 @@ onMounted(async () => {
         </button>
       </form>
 
+      <div v-if="wechatEnabled" class="space-y-3">
+        <div class="cyber-divider"></div>
+        <button
+          type="button"
+          class="btn-secondary w-full py-3"
+          :disabled="wechatAuthorizeLoading || !wechatConfigured"
+          @click="handleWechatRegister"
+        >
+          {{ wechatAuthorizeLoading ? '正在获取二维码...' : '微信扫码注册' }}
+        </button>
+        <p v-if="!wechatConfigured" class="text-center text-xs text-ink-3">
+          微信登录尚未配置，请联系管理员。
+        </p>
+      </div>
+
       <div class="cyber-divider"></div>
 
       <div class="grid gap-3 sm:grid-cols-2">
@@ -325,5 +385,12 @@ onMounted(async () => {
         </router-link>
       </div>
     </div>
+
+    <WechatQrModal
+      :visible="showWechatQr"
+      :config="wechatConfig"
+      title="微信扫码注册"
+      @close="showWechatQr = false"
+    />
   </AuthShell>
 </template>

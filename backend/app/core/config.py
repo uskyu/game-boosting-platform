@@ -6,6 +6,7 @@ Loads environment variables for database, API keys, and security settings.
 import json
 from functools import lru_cache
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -108,6 +109,31 @@ class Settings(BaseSettings):
     PUSH_VAPID_PRIVATE_KEY: str = ""
     PUSH_VAPID_SUBJECT: str = "mailto:admin@example.com"
     PUSH_ENABLED: bool = False
+
+    # 微信开放平台网站应用（扫码登录）。默认全部留空 = 未配置，
+    # /auth/wechat/status 会返回 configured=false；后台还需打开
+    # site_settings.wechat_auth_enabled 才会真正对外提供入口。
+    WECHAT_APP_ID: str = ""
+    WECHAT_APP_SECRET: SecretStr = SecretStr("")
+    # 微信回调地址，必须与开放平台后台登记的授权回调域一致，例如
+    # https://api.example.com/api/v1/auth/wechat/callback
+    WECHAT_REDIRECT_URI: str = ""
+    # 生产站走 HTTPS，默认 Secure；本地 http 调试可设 false。
+    WECHAT_COOKIE_SECURE: bool = True
+    # 一次扫码流程内各短令牌的有效期（秒）
+    WECHAT_STATE_TTL_SECONDS: int = 600
+    WECHAT_PENDING_TTL_SECONDS: int = 1200
+    WECHAT_TICKET_TTL_SECONDS: int = 120
+    WECHAT_HTTP_TIMEOUT_SECONDS: float = 8.0
+
+    @property
+    def wechat_configured(self) -> bool:
+        """AppID、AppSecret、回调地址三项都配置后才算可用。"""
+        return bool(
+            (self.WECHAT_APP_ID or "").strip()
+            and self.WECHAT_APP_SECRET.get_secret_value().strip()
+            and (self.WECHAT_REDIRECT_URI or "").strip()
+        )
 
     @property
     def cors_origins(self) -> list[str]:

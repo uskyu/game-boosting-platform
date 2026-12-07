@@ -153,8 +153,13 @@ api.interceptors.response.use(
       return api(originalRequest)
     }
 
-    // Handle 401 Unauthorized
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    // Handle 401 Unauthorized. 微信扫码流程的 pending/ticket 过期是页面业务
+    // 状态（应回到扫码页重试），不能让全局拦截器当成登录态失效踢回登录页。
+    if (
+      error.response?.status === 401
+      && !originalRequest._retry
+      && !originalRequest.skipAuthRedirect
+    ) {
       originalRequest._retry = true
 
       // 设备被挤下线：直接按 device-limit 登出，不再尝试 refresh

@@ -176,4 +176,19 @@ describe('api interceptor: 改密码期间的 401 不能把自己踢下线', () 
     // 走的是刷新分支，而不是卡在闸门上
     expect(refreshCalls).toBe(1)
   }, 10000)
+
+  it('微信扫码 pending/ticket 的 401 是业务过期，不触发全局登出和登录页跳转', async () => {
+    // 扫码注册页拿不到 pending Cookie 时后端返回 401 wechat_pending_expired；
+    // 这不是登录态失效，页面需要留在原地显示"重新扫码"，不能被拦截器踢走。
+    api.defaults.adapter = async (config) => {
+      throw unauthorized(config)
+    }
+
+    await expect(
+      api.get('/auth/wechat/pending', { skipAuthRedirect: true }),
+    ).rejects.toBeTruthy()
+
+    expect(refreshCalls).toBe(0)
+    expect(storeState.logout).not.toHaveBeenCalled()
+  }, 10000)
 })

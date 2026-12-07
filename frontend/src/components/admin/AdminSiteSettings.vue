@@ -21,6 +21,8 @@ const form = reactive({
   publish_permission_apply_enabled: true,
   publish_permission_required: true,
   max_online_devices: 2,
+  // 微信扫码登录总开关：默认关闭；开启前需服务器已配置 AppID/Secret
+  wechat_auth_enabled: false,
   // 登录保持天数（刷新令牌/设备会话有效期），保存后只影响之后的新登录
   login_session_days: 7,
   order_title_replacements: [],
@@ -49,6 +51,7 @@ function sync() {
   // 全站发单管控默认开；只有后端明确 false 才视为全站开放
   form.publish_permission_required = store.settings.publish_permission_required !== false
   form.max_online_devices = Number(store.settings.max_online_devices ?? 2)
+  form.wechat_auth_enabled = store.settings.wechat_auth_enabled === true
   form.login_session_days = Number(store.settings.login_session_days ?? 7)
   form.order_title_replacements = (store.settings.order_title_replacements || []).map((rule) => ({
     original: rule.original || '',
@@ -144,6 +147,7 @@ async function save() {
     publish_permission_apply_enabled: form.publish_permission_apply_enabled,
     publish_permission_required: form.publish_permission_required,
     max_online_devices: normalizedMaxDevices(),
+    wechat_auth_enabled: form.wechat_auth_enabled,
     login_session_days: normalizedLoginSessionDays(),
     order_title_replacements: replacements,
     footer_html: form.footer_html.trim(),
@@ -367,6 +371,29 @@ onMounted(async () => {
             <p class="mt-1 text-xs leading-5 text-ink-3">控制登录后保持登录状态的时长（刷新令牌与设备会话有效期）；保存后对新登录生效，已登录用户保持原到期时间。</p>
           </div>
         </div>
+      </div>
+
+      <div class="rounded-tile border border-line-1 p-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0 flex-1">
+            <p class="text-sm font-semibold text-ink-1">微信扫码登录</p>
+            <p class="mt-1 text-xs leading-5 text-ink-3">
+              开启后登录页显示扫码登录/注册、个人中心可绑定；关闭后隐藏入口但保留已有绑定；需服务器配置 AppID/Secret；后台开关不录入 Secret。
+            </p>
+          </div>
+          <button
+            type="button"
+            class="shrink-0"
+            :class="form.wechat_auth_enabled ? 'filter-pill-active' : 'filter-pill'"
+            :aria-pressed="form.wechat_auth_enabled"
+            @click="form.wechat_auth_enabled = !form.wechat_auth_enabled"
+          >
+            {{ form.wechat_auth_enabled ? '开启' : '已关闭' }}
+          </button>
+        </div>
+        <p class="mt-3 rounded-tile border border-dashed border-line-1 p-3 text-xs leading-5 text-ink-2">
+          总开关只控制前台入口；已绑定的用户仍可查看绑定状态并解除绑定。服务器未配置 AppID/Secret 时，即使开启也无法完成微信授权。
+        </p>
       </div>
 
       <!-- 全站发单权限管控：决定普通用户发单是否需要个人开通 -->

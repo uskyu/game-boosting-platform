@@ -117,6 +117,159 @@ export const useAuthStore = defineStore('auth', () => {
     }
   }
 
+  // 微信扫码相关请求独立于邮箱登录的 loading：登录/注册按钮的 loading 不能被
+  // 状态查询、授权码换取等后台动作卡住。错误结构保留 detail.code，页面可据此
+  // 区分「二维码过期」「邮箱已注册」等需要不同引导的情况。
+  function wechatError(err) {
+    return {
+      success: false,
+      error: err?.message || '请求失败',
+      status: err?.status,
+      code: err?.original?.response?.data?.detail?.code || null,
+    }
+  }
+
+  async function fetchWechatStatus() {
+    try {
+      const response = await api.get('/auth/wechat/status', { withCredentials: true })
+      return {
+        success: true,
+        enabled: response.data?.enabled === true,
+        configured: response.data?.configured === true,
+      }
+    } catch (err) {
+      return wechatError(err)
+    }
+  }
+
+  async function wechatAuthorize({ mode, redirect, deviceId: providedDeviceId } = {}) {
+    try {
+      const response = await api.post(
+        '/auth/wechat/authorize',
+        {
+          mode,
+          device_id: providedDeviceId || deviceId.value,
+          redirect: redirect || '/',
+        },
+        { withCredentials: true },
+      )
+      return { success: true, data: response.data }
+    } catch (err) {
+      return wechatError(err)
+    }
+  }
+
+  async function wechatBindAuthorize(password, redirect = '/profile') {
+    try {
+      const response = await api.post(
+        '/auth/wechat/bind/authorize',
+        {
+          current_password: password,
+          device_id: deviceId.value,
+          redirect,
+        },
+        { withCredentials: true },
+      )
+      return { success: true, data: response.data }
+    } catch (err) {
+      return wechatError(err)
+    }
+  }
+
+  async function fetchWechatPending() {
+    try {
+      const response = await api.get('/auth/wechat/pending', {
+        withCredentials: true,
+        skipAuthRedirect: true,
+      })
+      const data = response.data || {}
+      return {
+        success: true,
+        nickname: data.nickname || '',
+        avatar_url: data.avatar_url || '',
+        expires_in: data.expires_in,
+      }
+    } catch (err) {
+      return wechatError(err)
+    }
+  }
+
+  async function wechatRegister({ email, username, password }) {
+    try {
+      const response = await api.post(
+        '/auth/wechat/register',
+        {
+          email,
+          username,
+          password,
+          device_id: deviceId.value,
+        },
+        { withCredentials: true, skipAuthRedirect: true },
+      )
+      const { access_token, refresh_token, user: userData } = response.data || {}
+      if (access_token && refresh_token) {
+        setTokens(access_token, refresh_token)
+      }
+      if (userData) {
+        setUser(userData)
+      }
+      clearLogoutReason()
+      return { success: true }
+    } catch (err) {
+      return wechatError(err)
+    }
+  }
+
+  async function wechatExchange() {
+    try {
+      const response = await api.post('/auth/wechat/exchange', undefined, {
+        withCredentials: true,
+        skipAuthRedirect: true,
+      })
+      const { access_token, refresh_token, user: userData } = response.data || {}
+      if (access_token && refresh_token) {
+        setTokens(access_token, refresh_token)
+      }
+      if (userData) {
+        setUser(userData)
+      }
+      clearLogoutReason()
+      return { success: true }
+    } catch (err) {
+      return wechatError(err)
+    }
+  }
+
+  async function fetchWechatBinding() {
+    try {
+      const response = await api.get('/auth/wechat/binding')
+      const data = response.data || {}
+      return {
+        success: true,
+        bound: data.bound === true,
+        nickname: data.nickname || '',
+        avatar_url: data.avatar_url || '',
+        bound_at: data.bound_at || null,
+        last_login_at: data.last_login_at || null,
+        enabled: data.enabled === true,
+      }
+    } catch (err) {
+      return wechatError(err)
+    }
+  }
+
+  async function wechatUnbind(password) {
+    try {
+      const response = await api.post('/auth/wechat/unbind', { current_password: password })
+      return {
+        success: true,
+        message: response.data?.message || '已解除微信绑定',
+      }
+    } catch (err) {
+      return wechatError(err)
+    }
+  }
+
   async function register(email, username, password, captchaId, captchaCode) {
     loading.value = true
     error.value = null
@@ -373,6 +526,14 @@ export const useAuthStore = defineStore('auth', () => {
     fetchCaptcha,
     register,
     login,
+    fetchWechatStatus,
+    wechatAuthorize,
+    wechatBindAuthorize,
+    fetchWechatPending,
+    wechatRegister,
+    wechatExchange,
+    fetchWechatBinding,
+    wechatUnbind,
     fetchCurrentUser,
     updateProfile,
     changePassword,

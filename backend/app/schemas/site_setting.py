@@ -78,6 +78,12 @@ class SiteSettingUpdate(BaseModel):
         le=365,
         description="登录保持天数（刷新令牌/设备会话有效期），1-365 天；不传保持不变",
     )
+    # 微信扫码登录总开关：不传保持不变；关闭后新授权/回调/注册入口全部拦截，
+    # 已绑定用户仍可在个人中心查看并解绑。
+    wechat_auth_enabled: bool | None = Field(
+        default=None,
+        description="微信扫码登录/注册/绑定总开关；不传保持不变",
+    )
     order_title_replacements: list[OrderTitleReplacementRule] | None = Field(
         default=None,
         description=(
@@ -185,6 +191,9 @@ class SiteSettingResponse(BaseModel):
     max_online_devices: int = 2
     # 登录保持天数（公开可读：登录/注册页可据此提示会话有效期）
     login_session_days: int = 7
+    # 微信扫码登录总开关（公开可读：登录/注册页据此显示微信入口；
+    # 实际是否可用还要看服务端是否配置了 AppID/Secret，见 /auth/wechat/status）
+    wechat_auth_enabled: bool = False
     order_title_replacements: list[OrderTitleReplacementRule] = Field(
         default_factory=list,
         description="订单标题关键词替换规则（NULL 时返回默认规则）",

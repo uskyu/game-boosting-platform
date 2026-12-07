@@ -83,6 +83,16 @@ services:
       PUBLISH_PERMISSION_APPLY_ENABLED: ${PUBLISH_PERMISSION_APPLY_ENABLED:-true}
       # 全站发单权限总开关初始值（仅首次创建 site_settings 行时生效）
       PUBLISH_PERMISSION_REQUIRED: ${PUBLISH_PERMISSION_REQUIRED:-true}
+      # 微信开放平台网站应用（扫码登录/注册/绑定）。AppSecret 只从服务器
+      # .env 注入，不能提交到仓库；留空时后端 status.configured=false。
+      WECHAT_APP_ID: ${WECHAT_APP_ID:-}
+      WECHAT_APP_SECRET: ${WECHAT_APP_SECRET:-}
+      WECHAT_REDIRECT_URI: ${WECHAT_REDIRECT_URI:-}
+      WECHAT_COOKIE_SECURE: ${WECHAT_COOKIE_SECURE:-true}
+      WECHAT_STATE_TTL_SECONDS: ${WECHAT_STATE_TTL_SECONDS:-600}
+      WECHAT_PENDING_TTL_SECONDS: ${WECHAT_PENDING_TTL_SECONDS:-1200}
+      WECHAT_TICKET_TTL_SECONDS: ${WECHAT_TICKET_TTL_SECONDS:-120}
+      WECHAT_HTTP_TIMEOUT_SECONDS: ${WECHAT_HTTP_TIMEOUT_SECONDS:-8.0}
     # 内网服务：不发布宿主机端口，API 仅经前端 nginx /api 反代访问
     networks:
       - game-boosting-network

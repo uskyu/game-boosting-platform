@@ -5,7 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, field_validator
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.api.deps import DatabaseSession, get_current_admin
@@ -16,6 +16,7 @@ from app.models.publish_permission_request import (
     PublishPermissionStatus,
 )
 from app.models.user import User, UserRole
+from app.models.user_wechat_binding import UserWechatBinding
 from app.models.wallet import Wallet, WalletTransactionType
 from app.schemas.admin_users import (
     AdminAdjustBalanceRequest,
@@ -302,11 +303,22 @@ async def reset_admin_user_password(
     # 否则改完密码盗号者照样能用。管理员自己不受影响（不重置自己的密码）。
     user.token_version += 1
     await user_session_service.revoke_all(db, user_id, "admin_reset")
+    # 密码由管理员重置 = 账号控制权已交回管理员，原微信绑定一并解除，
+    # 避免旧微信继续扫码进入该账号。与密码更新同一个事务提交。
+    wechat_result = await db.execute(
+        delete(UserWechatBinding).where(UserWechatBinding.user_id == user_id)
+    )
+    removed_wechat_binding = bool(wechat_result.rowcount)
     await db.flush()
     await run_after_commit(
         lambda: get_connection_manager().close_user_connections(user_id)
     )
-    return AdminUserMessageResponse(message="密码已重置，该用户已退出登录")
+    message = (
+        "密码已重置，微信绑定已解除，该用户已退出登录"
+        if removed_wechat_binding
+        else "密码已重置，该用户已退出登录"
+    )
+    return AdminUserMessageResponse(message=message)
 
 
 @router.post("/{user_id}/status", response_model=AdminUserDetailResponse)

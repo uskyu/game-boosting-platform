@@ -45,6 +45,12 @@ class SiteSetting(Base):
     login_session_days: Mapped[int] = mapped_column(
         Integer(), nullable=False, default=7, server_default="7"
     )
+    # 微信扫码登录/注册/绑定总开关（2026-12-07）：默认关闭。开启后仍要求
+    # 服务端配置了 AppID/AppSecret/回调地址，否则 /auth/wechat/status 会
+    # 返回 enabled=false，避免未配置站点把用户引到无效的微信二维码。
+    wechat_auth_enabled: Mapped[bool] = mapped_column(
+        Boolean(), nullable=False, default=False, server_default="0"
+    )
     # 订单标题关键词替换规则（2026-11-02）：JSON 数组，元素
     # {"original": "名牌", "replacement": "【MP】"}；NULL=默认规则。
     # 发单/改单时由 order_service 按此规则替换标题，聊天订单卡片同步。
