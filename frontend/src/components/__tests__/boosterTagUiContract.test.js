@@ -132,10 +132,10 @@ describe('打手标签 UI 契约', () => {
 
     const card = slice(
       profileSource,
-      '<article v-if="user && user.role !== \'ADMIN\'" class="surface-card p-4 sm:p-5">',
-      '</aside>',
+      '<template v-else-if="activeService === \'tag\'">',
+      '</form>',
     )
-    expect(card).toContain('v-if="user && user.role !== \'ADMIN\'"')
+    expect(profileSource).toContain("if (user.value && user.value.role !== 'ADMIN')")
     expect(card).toContain('未绑定标签（可选）')
     expect(card).toContain('绑定一次即可，接单时展示给发单方')
     expect(card).toContain('<BoosterTagBadge v-if="boosterTagsStore.myTag" :tag="boosterTagsStore.myTag" />')

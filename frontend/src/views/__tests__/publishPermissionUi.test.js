@@ -280,9 +280,9 @@ describe('发单权限 UI 契约', () => {
     expect(profileSource).not.toMatch(/>接单工作台</)
     expect(profileSource).not.toMatch(/>发单权限</)
     expect(profileSource).not.toMatch(/>钱包</)
-    // 黑名单、设置、退出登录仍保留
-    expect(profileSource).toMatch(/>黑名单</)
-    expect(profileSource).toMatch(/>设置</)
+    // 黑名单、设置、退出登录仍保留（收纳式服务入口用 title 字段渲染）
+    expect(profileSource).toContain("title: '黑名单'")
+    expect(profileSource).toContain("title: '设置'")
     expect(profileSource).toMatch(/handleLogout/)
   })
 

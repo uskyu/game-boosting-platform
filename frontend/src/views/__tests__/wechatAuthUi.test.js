@@ -148,13 +148,21 @@ describe('微信扫码 UI 契约', () => {
     expect(wechatCompleteSource).toMatch(/返回个人中心/)
   })
 
-  it('places the profile binding card after profile data and before booster tags', () => {
-    const profileIndex = profileSource.indexOf('资料</h2>')
-    const bindingIndex = profileSource.indexOf('账号绑定</h2>')
-    const boosterIndex = profileSource.indexOf('打手标签</h2>')
-    expect(profileIndex).toBeGreaterThan(-1)
-    expect(bindingIndex).toBeGreaterThan(profileIndex)
-    expect(boosterIndex).toBeGreaterThan(bindingIndex)
+  it('收纳式个人中心保留资料/账号安全/微信/标签服务入口与对应面板', () => {
+    const profileItem = profileSource.indexOf("key: 'profile'")
+    const passwordItem = profileSource.indexOf("key: 'password'")
+    const wechatItem = profileSource.indexOf("key: 'wechat'")
+    const tagItem = profileSource.indexOf("key: 'tag'")
+    expect(profileItem).toBeGreaterThan(-1)
+    expect(passwordItem).toBeGreaterThan(profileItem)
+    expect(wechatItem).toBeGreaterThan(passwordItem)
+    expect(tagItem).toBeGreaterThan(wechatItem)
+
+    for (const panel of ['profile', 'password', 'wechat', 'tag']) {
+      expect(profileSource).toContain(`activeService === '${panel}'`)
+    }
+    // 微信回调成功/失败时自动打开绑定面板，确保提示可见。
+    expect(profileSource).toMatch(/activeService\.value = 'wechat'/)
 
     expect(profileSource).toMatch(/authStore\.fetchWechatBinding\(\)/)
     expect(profileSource).toMatch(/微信登录已关闭，可解除绑定/)

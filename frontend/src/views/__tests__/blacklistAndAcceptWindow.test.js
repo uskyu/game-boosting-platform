@@ -175,7 +175,7 @@ describe('黑名单页 / Profile 入口 / 路由', () => {
 
   it('shows the Profile shortcut only for canPublish users', () => {
     compileView(profileSource, 'ProfileView.vue')
-    expect(profileSource).toMatch(/v-if="authStore\.canPublish"[\s\S]{0,120}to="\/blacklist"[\s\S]{0,40}黑名单/)
+    expect(profileSource).toMatch(/if \(authStore\.canPublish\)[\s\S]{0,140}key: 'blacklist'[\s\S]{0,140}title: '黑名单'[\s\S]{0,200}to: \{ name: 'blacklist' \}/)
   })
 
   it('registers /blacklist as an auth-required route', () => {

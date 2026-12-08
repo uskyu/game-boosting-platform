@@ -22,11 +22,16 @@ describe('个人中心布局契约', () => {
     expect(modalTags).toEqual(['PasswordConfirmModal', 'WechatQrModal', 'PasswordConfirmModal'])
   })
 
-  it('顶部身份区与卡片保持紧凑，lg 起使用铺满宽度的双栏', () => {
+  it('默认只展示账户概览和收纳式服务入口，不再把所有表单铺开', () => {
+    expect(profileSource).toContain("import ProfileServiceGrid from '@/components/profile/ProfileServiceGrid.vue'")
+    expect(profileSource).toContain('const activeService = ref(null)')
+    expect(profileSource).toContain('我的服务')
+    expect(profileSource).toContain('<ProfileServiceGrid')
+    expect(profileSource).toContain(":active-key=\"activeService || ''\"")
+    expect(profileSource).toContain('v-if="activeService"')
     expect(profileSource).toContain('hero-panel p-4 sm:p-5')
     expect(profileSource).toContain('surface-card p-4 sm:p-5')
     expect(profileSource).not.toContain('surface-card p-6 sm:p-8')
-    expect(profileSource).not.toMatch(/<h2 class="text-2xl/)
-    expect(profileSource).toMatch(/lg:grid-cols-\[minmax\(0,1\.15fr\)_minmax\(0,0\.85fr\)\]/)
+    expect(profileSource).not.toMatch(/lg:grid-cols-\[minmax\(0,1\.15fr\)_minmax\(0,0\.85fr\)\]/)
   })
 })
