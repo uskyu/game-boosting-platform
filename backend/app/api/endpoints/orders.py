@@ -6,6 +6,7 @@ Handles order creation, listing, and management operations.
 import asyncio
 import base64
 import logging
+import math
 import re
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
@@ -917,6 +918,28 @@ async def get_accept_captcha(
             detail="该订单当前不可接单",
         )
 
+    # 保证金接单闸门同样约束验证码签发：否则脚本可以在闸门前 3～5 秒
+    # 预取并提前解好验证码，闸门一开立即提交；正常页面要等闸门开放后才能
+    # 打开验证码弹窗，天然吃亏。这里与 accept_order 使用同一套档位/时间口径。
+    deposit_on, wait_seconds = await get_order_service(db).accept_window_wait(current_user)
+    if deposit_on and wait_seconds > 0:
+        published_at = order.created_at
+        if published_at.tzinfo is None:
+            published_at = published_at.replace(tzinfo=timezone.utc)
+        opens_at = published_at + timedelta(seconds=wait_seconds)
+        # 上面两次查库可能花掉几十毫秒；闸门判断用最新时间，避免用户正好
+        # 在开放瞬间点击却因为旧 now 被判“还需等待 1 秒”。
+        gate_now = datetime.now(timezone.utc)
+        if gate_now < opens_at:
+            remaining = int(math.ceil((opens_at - gate_now).total_seconds()))
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    f"该订单还需等待 {remaining} 秒才开放接单"
+                    f"（当前保证金档位需等待 {wait_seconds} 秒）"
+                ),
+            )
+
     # PIL 图片生成放线程池，避免多人同时打开接单弹窗时阻塞事件循环
     captcha_id, png_bytes = await anyio.to_thread.run_sync(
         lambda: captcha_service.create(
@@ -1356,23 +1379,30 @@ async def accept_order(
 
     # 验证码闸门放在 accept_order 之前：避免校验失败时先改动任何订单/名额数据。
     setting = await get_or_create_site_setting(db)
+    captcha_issued_at = None
     if setting.accept_captcha_enabled:
-        if (
-            payload is None
-            or not payload.captcha_id
-            or not payload.captcha_code
-            or not captcha_service.verify(
-                payload.captcha_id,
-                payload.captcha_code,
-                "accept",
-                subject=order_id,
-                user_id=current_user.id,
-            )
+        if payload is None or not payload.captcha_id or not payload.captcha_code:
+            raise _accept_captcha_invalid()
+        # 在 verify 消费前记录签发时间，交给 accept_order 复核。即使别的入口
+        # 绕过验证码接口的等待闸门提前发码，接单服务也会拒绝“闸门开放前签发”。
+        captcha_issued_at = captcha_service.get_issued_at(payload.captcha_id)
+        if captcha_issued_at is None:
+            raise _accept_captcha_invalid()
+        if not captcha_service.verify(
+            payload.captcha_id,
+            payload.captcha_code,
+            "accept",
+            subject=order_id,
+            user_id=current_user.id,
         ):
             raise _accept_captcha_invalid()
 
     async with measure_stage(request, STAGE_ACCEPT_SERVICE):
-        order = await order_service.accept_order(order_id, current_user)
+        order = await order_service.accept_order(
+            order_id,
+            current_user,
+            captcha_issued_at=captcha_issued_at,
+        )
 
     async with measure_stage(request, STAGE_ACCEPT_SIDE_EFFECTS):
         await send_order_system_message(

@@ -54,6 +54,18 @@ describe('等待时间 pending + 被拉黑（OrderDetail）', () => {
     expect(detailSource).toMatch(/if \(acceptWindowPending\.value\) return '等待时间加载中…'/)
   })
 
+  it('accept captcha wait 400 enters gate override and auto-retries once', () => {
+    const fn = slice(
+      detailSource,
+      'async function refreshAcceptCaptcha',
+      'function clearClaimCaptcha()',
+    )
+    expect(fn).toMatch(/parseAcceptWaitSeconds\(err\?\.message/)
+    expect(fn).toMatch(/acceptGateOverrideUntil\.value = serverNow\(\)/)
+    expect(fn).toMatch(/refreshAcceptCaptcha\(\{ autoRetry: false \}\)/)
+    expect(fn).toMatch(/接单等待中，约 \$\{waitSeconds\} 秒后自动重试/)
+  })
+
   it('rechecks blocked and wait state after the preflight before opening the captcha modal', () => {
     const fn = slice(detailSource, 'async function openClaimModal()', '\nfunction closeClaimFailModal()')
 

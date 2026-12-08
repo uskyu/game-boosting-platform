@@ -14,9 +14,14 @@
 跨单、跨账号、同一订单的旧码都不能复用。
 """
 
-from httpx import AsyncClient
-from sqlalchemy import select
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 
+from httpx import AsyncClient
+from sqlalchemy import delete, select
+
+from app.models.deposit import DepositSetting, DepositTier
+from app.models.order import Order
 from app.models.site_setting import SiteSetting
 from app.services import captcha_service, rate_limit_service
 from tests.conftest import auth_header
@@ -421,3 +426,113 @@ async def test_new_accept_captcha_invalidates_previous_for_same_order(
 
     new_resp = await _accept(client, order["id"], booster_user, json=new_payload)
     assert new_resp.status_code == 200, new_resp.text
+
+
+async def _enable_deposit_wait(db_session, wait_seconds: int = 5) -> None:
+    """打开保证金模式，并把唯一档位设为指定等待秒数。"""
+    setting = await db_session.get(DepositSetting, 1)
+    if setting is None:
+        setting = DepositSetting(id=1, enabled=True)
+        db_session.add(setting)
+    else:
+        setting.enabled = True
+    await db_session.execute(delete(DepositTier))
+    db_session.add(
+        DepositTier(
+            threshold=Decimal("0.00"),
+            wait_seconds=wait_seconds,
+            # 豁免炸单赔偿金，避免测试因 0 可用余额卡在冻结校验；
+            # 生产 1000/2000/3000 档同样是 exempt=True。
+            exempt_compensation=True,
+            enabled=True,
+        )
+    )
+    await db_session.commit()
+
+
+async def _set_order_created_ago(db_session, order_id: int, seconds: int) -> None:
+    order = (
+        await db_session.execute(select(Order).where(Order.id == order_id))
+    ).scalar_one()
+    order.created_at = (
+        datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=seconds)
+    )
+    await db_session.commit()
+
+
+async def test_accept_captcha_requires_deposit_wait_gate(
+    client: AsyncClient, admin_user: dict, booster_user: dict, db_session
+):
+    """验证码签发也要过 5 秒等待闸门：闸门前 400，闸门后 200。"""
+    await _set_accept_captcha(db_session, True)
+    await _enable_deposit_wait(db_session, 30)
+    order = await _create_order(client, admin_user)
+    await _set_order_created_ago(db_session, order["id"], 5)
+
+    early = await client.get(
+        f"/orders/accept-captcha?order_id={order['id']}",
+        headers=auth_header(booster_user),
+    )
+    assert early.status_code == 400, early.text
+    assert "还需等待" in early.json()["detail"]
+    assert captcha_service._store == {}
+
+    await _set_order_created_ago(db_session, order["id"], 31)
+    ready = await client.get(
+        f"/orders/accept-captcha?order_id={order['id']}",
+        headers=auth_header(booster_user),
+    )
+    assert ready.status_code == 200, ready.text
+    captcha_id = ready.json()["captcha_id"]
+    code = captcha_service._store[captcha_id][0]
+    accepted = await _accept(
+        client,
+        order["id"],
+        booster_user,
+        json={"captcha_id": captcha_id, "captcha_code": code},
+    )
+    assert accepted.status_code == 200, accepted.text
+    assert captcha_service._created_at == {}
+
+
+async def test_pre_gate_captcha_is_rejected_even_if_captcha_endpoint_bypassed(
+    client: AsyncClient, admin_user: dict, booster_user: dict, db_session
+):
+    """Defense in depth：即便先绕过接口提前拿码，接单服务也拒绝闸门前的码。"""
+    await _set_accept_captcha(db_session, True)
+    await _enable_deposit_wait(db_session, 30)
+    order = await _create_order(client, admin_user)
+    user_id = booster_user["user"]["id"]
+    await _set_order_created_ago(db_session, order["id"], 5)
+
+    captcha_id, _ = captcha_service.create(
+        "accept", subject=order["id"], user_id=user_id
+    )
+    code = captcha_service._store[captcha_id][0]
+    # 模拟这张码是在闸门开放前签发的（真实场景中脚本提前 3～5 秒取码）。
+    captcha_service._created_at[captcha_id] = (
+        datetime.now(timezone.utc).timestamp() - 10
+    )
+
+    # 模拟“脚本已经提前拿码，等闸门开放后再提交”
+    await _set_order_created_ago(db_session, order["id"], 31)
+    rejected = await _accept(
+        client,
+        order["id"],
+        booster_user,
+        json={"captcha_id": captcha_id, "captcha_code": code},
+    )
+    assert rejected.status_code == 400, rejected.text
+    assert "验证码签发过早" in rejected.json()["detail"]
+
+    detail = await client.get(
+        f"/orders/{order['id']}", headers=auth_header(admin_user)
+    )
+    assert detail.status_code == 200
+    assert detail.json()["status"] == "PENDING"
+    assert detail.json()["claimed_count"] == 0
+
+    # 闸门后重新获取的码可以正常接单，证明不是把整个验证码流程打死。
+    fresh = _make_accept_captcha(order["id"], user_id)
+    accepted = await _accept(client, order["id"], booster_user, json=fresh)
+    assert accepted.status_code == 200, accepted.text

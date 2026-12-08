@@ -132,6 +132,25 @@ async function refreshAcceptCaptcha({ autoRetry = true } = {}) {
     if (seq !== claimCaptchaSeq) return
     claimCaptchaId.value = ''
     claimCaptchaImage.value = ''
+    // 验证码接口也可能在保证金闸门前返回“还需等待 N 秒”（例如前端倒计时
+    // 显示的 0 与服务端时钟相差几百毫秒）。这不是验证码失效，不能只让用户
+    // 手动点重试；进入与 accept 400 相同的本地等待态，到点自动重新取码。
+    const waitSeconds = parseAcceptWaitSeconds(err?.message || '')
+    if (waitSeconds > 0) {
+      acceptGateOverrideUntil.value = serverNow() + waitSeconds * 1000
+      if (autoRetry) {
+        retryScheduled = true
+        claimCaptchaError.value = `接单等待中，约 ${waitSeconds} 秒后自动重试`
+        setTimeout(() => {
+          if (seq === claimCaptchaSeq && claimCaptchaRequired.value) {
+            refreshAcceptCaptcha({ autoRetry: false })
+          }
+        }, waitSeconds * 1000 + 300)
+        return
+      }
+      claimCaptchaError.value = `接单还需等待 ${waitSeconds} 秒，请稍后重试`
+      return
+    }
     // 429 = 自己短时间开弹窗/刷新太多次被限流（每账号独立额度，与他人无关），
     // 稍等即可恢复，自动退避重试一次，用户不必自己点刷新。
     if (err?.status === 429) {

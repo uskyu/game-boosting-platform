@@ -46,6 +46,10 @@ _scenes: dict[str, str] = {}
 # 跨账号复用（2026-11-11 反抢单器加固）。
 _subjects: dict[str, str] = {}
 _users: dict[str, int] = {}
+# captcha_id -> 签发时间（time.time()）。用于接单闸门的 defense in depth：
+# 即使调用方绕过 GET /accept-captcha 的等待检查提前拿到码，接单服务也会
+# 拒绝“闸门开放前签发”的验证码。
+_created_at: dict[str, float] = {}
 # (订单 ID, 用户 ID) -> 当前有效的 captcha_id。同一用户同一订单只保留最新
 # 一张码，重新获取会立即作废上一张：脚本无法预取多张码在放行时轮换重试。
 _bindings: dict[tuple[str, int], str] = {}
@@ -92,6 +96,7 @@ def _purge_expired(now: float | None = None) -> None:
         _scenes.pop(key, None)
         _subjects.pop(key, None)
         _users.pop(key, None)
+        _created_at.pop(key, None)
     # 绑定索引只指向仍存在的验证码；过期条目随 _store 一起清掉。
     for binding, captcha_id in list(_bindings.items()):
         if captcha_id not in _store:
@@ -135,7 +140,10 @@ def create(
             _scenes.pop(previous, None)
             _subjects.pop(previous, None)
             _users.pop(previous, None)
-    _store[captcha_id] = (code, time.time() + _TTL_SECONDS)
+            _created_at.pop(previous, None)
+    issued_at = time.time()
+    _store[captcha_id] = (code, issued_at + _TTL_SECONDS)
+    _created_at[captcha_id] = issued_at
     _scenes[captcha_id] = scene
     if subject is not None:
         _subjects[captcha_id] = str(subject)
@@ -145,6 +153,13 @@ def create(
         _bindings[binding] = captcha_id
     png_bytes = _image_captcha.generate(code).getvalue()
     return captcha_id, png_bytes
+
+
+def get_issued_at(captcha_id: str | None) -> float | None:
+    """返回验证码签发时间（UTC epoch 秒），不存在时返回 None。"""
+    if not captcha_id:
+        return None
+    return _created_at.get(captcha_id)
 
 
 def verify(
@@ -169,6 +184,7 @@ def verify(
     entry_scene = _scenes.pop(captcha_id, None)
     stored_subject = _subjects.pop(captcha_id, None)
     stored_user = _users.pop(captcha_id, None)
+    _created_at.pop(captcha_id, None)
     binding = None
     if entry_scene == "accept" and stored_subject is not None and stored_user is not None:
         binding = (stored_subject, stored_user)

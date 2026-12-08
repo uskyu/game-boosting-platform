@@ -1652,6 +1652,8 @@ class OrderService:
         self,
         order_id: int,
         booster: User,
+        *,
+        captcha_issued_at: float | None = None,
     ) -> Order:
         """
         Accept an order as a booster.
@@ -1821,6 +1823,13 @@ class OrderService:
                         f"该订单还需等待 {remaining} 秒才开放接单"
                         f"（当前保证金档位需等待 {wait_seconds} 秒）"
                     ),
+                )
+            # Defense in depth：验证码接口本应在闸门前拒绝发码；若其他入口
+            # 或旧客户端提前拿到码，接单时仍要拒绝“闸门开放前签发”的验证码。
+            if captcha_issued_at is not None and captcha_issued_at < opens_at.timestamp():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="验证码签发过早，请重新获取验证码",
                 )
 
         # ── 持锁复核 + 写入 ────────────────────────────────────────────

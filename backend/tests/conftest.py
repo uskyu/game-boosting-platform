@@ -169,6 +169,7 @@ def _reset_rate_limit_state():
     captcha_service._scenes.clear()
     captcha_service._subjects.clear()
     captcha_service._users.clear()
+    captcha_service._created_at.clear()
     captcha_service._bindings.clear()
     captcha_service._rate.clear()
     yield
@@ -177,6 +178,7 @@ def _reset_rate_limit_state():
     captcha_service._scenes.clear()
     captcha_service._subjects.clear()
     captcha_service._users.clear()
+    captcha_service._created_at.clear()
     captcha_service._bindings.clear()
     captcha_service._rate.clear()
 
