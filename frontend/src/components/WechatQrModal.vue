@@ -188,19 +188,19 @@ onBeforeUnmount(() => {
   <Teleport to="body">
     <div v-if="visible" class="modal-scrim" role="presentation" @click.self="close">
       <section
-        class="modal-card !max-w-md"
+        class="modal-card !max-w-[380px] !p-4 sm:!p-5"
         role="dialog"
         aria-modal="true"
         aria-labelledby="wechat-qr-title"
       >
-        <div class="flex items-start justify-between gap-4">
-          <div>
+        <div class="flex items-start justify-between gap-3">
+          <div class="min-w-0">
             <p class="eyebrow">微信</p>
-            <h2 id="wechat-qr-title" class="mt-2 text-2xl font-semibold text-ink-1">{{ title }}</h2>
+            <h2 id="wechat-qr-title" class="mt-1 text-lg font-semibold leading-tight text-ink-1 sm:text-xl">{{ title }}</h2>
           </div>
           <button
             type="button"
-            class="btn-ghost !h-10 !w-10 !p-0"
+            class="btn-ghost !h-11 !w-11 shrink-0 !p-0"
             aria-label="关闭微信扫码"
             @click="close"
           >
@@ -210,12 +210,23 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <p class="mt-4 text-sm leading-6 text-ink-2">请使用微信扫一扫</p>
+        <p class="mt-1.5 text-xs leading-5 text-ink-2 sm:text-sm">请使用微信扫一扫</p>
 
-        <div class="mt-5 flex min-h-[320px] items-center justify-center overflow-hidden rounded-tile border border-line-1 bg-surface-2 p-3">
-          <div v-show="loadState !== 'fallback'" :id="containerId" ref="containerEl" class="w-full"></div>
+        <!-- 官方 WxLogin iframe 固定 300×400，但 stylelite=1 时二维码只占顶部
+             约 210px，下方全是空白。这里把 iframe 可视高度裁到 220px，
+             只去掉空白，不缩放二维码，不影响扫码清晰度。 -->
+        <div
+          class="relative mx-auto mt-3 flex w-[300px] max-w-full justify-center overflow-hidden rounded-tile border border-line-1 bg-surface-2 sm:mt-4"
+          :class="loadState === 'loading' ? 'min-h-[220px]' : ''"
+        >
+          <div
+            v-show="loadState !== 'fallback'"
+            :id="containerId"
+            ref="containerEl"
+            class="w-[300px] shrink-0 [&>iframe]:mx-auto [&>iframe]:block [&>iframe]:h-[220px]"
+          ></div>
 
-          <div v-if="loadState === 'loading'" class="flex items-center gap-3 text-sm text-ink-2">
+          <div v-if="loadState === 'loading'" class="absolute inset-0 flex items-center justify-center gap-2.5 px-4 text-xs text-ink-2 sm:text-sm">
             <svg class="h-5 w-5 animate-spin" fill="none" viewBox="0 0 24 24" aria-hidden="true">
               <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4" />
               <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
@@ -223,8 +234,8 @@ onBeforeUnmount(() => {
             二维码加载中...
           </div>
 
-          <div v-else-if="loadState === 'fallback'" class="space-y-3 px-2 text-center">
-            <p class="text-sm leading-6 text-ink-2">
+          <div v-else-if="loadState === 'fallback'" class="w-full space-y-3 p-4 text-center">
+            <p class="text-xs leading-5 text-ink-2 sm:text-sm">
               微信二维码加载失败或被网络拦截，请改用下方按钮打开微信扫码页。
             </p>
             <a
@@ -235,7 +246,7 @@ onBeforeUnmount(() => {
             >
               打开微信扫码页
             </a>
-            <p v-else class="text-sm text-ink-3">微信登录暂不可用，请稍后再试。</p>
+            <p v-else class="text-xs text-ink-3 sm:text-sm">微信登录暂不可用，请稍后再试。</p>
           </div>
         </div>
       </section>

@@ -132,8 +132,8 @@ describe('打手标签 UI 契约', () => {
 
     const card = slice(
       profileSource,
-      '<article v-if="user && user.role !== \'ADMIN\'" class="surface-card p-6 sm:p-8">',
-      '<h2 class="text-2xl font-semibold text-ink-1">密码</h2>',
+      '<article v-if="user && user.role !== \'ADMIN\'" class="surface-card p-4 sm:p-5">',
+      '</aside>',
     )
     expect(card).toContain('v-if="user && user.role !== \'ADMIN\'"')
     expect(card).toContain('未绑定标签（可选）')

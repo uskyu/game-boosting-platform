@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import { useGamesStore } from '@/stores/games'
@@ -10,6 +10,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useAppUpdateStore } from '@/stores/appUpdate'
 import { useSiteStore } from '@/stores/site'
 import DesignationPicker from '@/components/order/DesignationPicker.vue'
+import ViewportAlert from '@/components/ViewportAlert.vue'
 import api from '@/utils/api'
 import { DEFAULT_PAYOUT_DELAY_DAYS, formatFeeRate, formatMoneyFixed, parsePayoutDelay, serviceFeeBreakdown } from '@/utils/display'
 import { getPublishButtonLabel } from '@/utils/humanCopy'
@@ -35,6 +36,92 @@ const saveTemplateOpen = ref(false)
 const templateName = ref('')
 const templateMessage = ref('')
 const errorMessage = ref('')
+// 字段校验错误独立于顶部内联 banner：前者固定在当前视口顶部，并滚到/聚焦具体字段；
+// 后者只承接接口失败、上传失败、续单预检失败等不可定位错误，避免同一错误显示两遍。
+const fieldAlert = ref(null)
+const fieldAlertNonce = ref(0)
+const FIELD_HIGHLIGHT_MS = 2_500
+const FIELD_ALERT_DEDUPE_MS = 500
+let lastFieldAlertKey = ''
+let lastFieldAlertAt = 0
+let fieldHighlightTimer = null
+let highlightedField = null
+
+// message → 表单字段 id：新增/调整校验文案时在这里补映射，错填会落到真实输入框。
+const FIELD_IDS_BY_VALIDATION_MESSAGE = {
+  '请选择游戏': 'create-game',
+  '原游戏已下架，请重新选择': 'create-game',
+  '请填写订单标题': 'create-title',
+  '请填写大于 0 的发单价格': 'create-price',
+  '请填写老板ID': 'create-boss-contact',
+  '老板ID不能超过 64 个字符': 'create-boss-contact',
+  '炸单赔偿金需为大于 0 的金额': 'create-compensation',
+  '最大接单人数需为 1-100 的整数': 'create-max-claims',
+  '服务费费率需为 0-100 之间的数值': 'create-service-fee-rate',
+  '请选择指定打手': 'designation-search',
+}
+
+function resolveValidationFieldId(message, explicitFieldId) {
+  return explicitFieldId || FIELD_IDS_BY_VALIDATION_MESSAGE[message] || ''
+}
+
+function clearFieldHighlight() {
+  if (fieldHighlightTimer != null) {
+    window.clearTimeout(fieldHighlightTimer)
+    fieldHighlightTimer = null
+  }
+  if (highlightedField) {
+    highlightedField.classList.remove('input-error')
+    highlightedField = null
+  }
+}
+
+function revealValidationField(fieldId) {
+  if (!fieldId || typeof document === 'undefined') return
+  const field = document.getElementById(fieldId)
+  if (!field) return
+  clearFieldHighlight()
+  // 用现有 input-error 高亮 2.5 秒；不改字段本身的任何业务状态。
+  field.classList.add('input-error')
+  highlightedField = field
+  fieldHighlightTimer = window.setTimeout(() => {
+    field.classList.remove('input-error')
+    if (highlightedField === field) highlightedField = null
+    fieldHighlightTimer = null
+  }, FIELD_HIGHLIGHT_MS)
+  field.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  try {
+    field.focus({ preventScroll: true })
+  } catch {
+    field.focus()
+  }
+}
+
+function showFieldValidation(message, explicitFieldId) {
+  // 字段错误不再同时写内联 banner，避免页面顶部出现两份相同提示。
+  errorMessage.value = ''
+  const fieldId = resolveValidationFieldId(message, explicitFieldId)
+  const key = `${fieldId}\n${message}`
+  const now = Date.now()
+  // 连续点击发布：同一提示只保留一个实例，且只在首次出现时滚动/聚焦。
+  const isImmediateRepeat = key === lastFieldAlertKey && now - lastFieldAlertAt < FIELD_ALERT_DEDUPE_MS
+  lastFieldAlertKey = key
+  lastFieldAlertAt = now
+  fieldAlert.value = { message, fieldId, nonce: ++fieldAlertNonce.value }
+  if (fieldId && !isImmediateRepeat) nextTick(() => revealValidationField(fieldId))
+}
+
+function dismissFieldAlert() {
+  fieldAlert.value = null
+  clearFieldHighlight()
+}
+
+// 非字段错误（接口/上传/版本/续单预检）继续走页面顶部内联 banner。
+function showInlineError(message) {
+  dismissFieldAlert()
+  errorMessage.value = message
+}
+
 const submitting = ref(false)
 const createActionsBar = ref(null)
 
@@ -278,6 +365,19 @@ const gameOffline = computed(() => (
   && !catalogGames.value.some((game) => Number(game.id) === Number(formData.value.game_id))
 ))
 
+// canPublish 是按钮门禁；真正被绕过时，这里给出第一个可定位的缺失项，
+// 而不是把用户带回一句笼统的「都是必填项」。
+function resolveMissingPublishField() {
+  if (!selectedGame.value) return { message: '请选择游戏', fieldId: 'create-game' }
+  if (gameOffline.value) return { message: '原游戏已下架，请重新选择', fieldId: 'create-game' }
+  if (!formData.value.title.trim()) return { message: '请填写订单标题', fieldId: 'create-title' }
+  if (!(Number(formData.value.price) > 0)) return { message: '请填写大于 0 的发单价格', fieldId: 'create-price' }
+  if (claimMode.value === 'designated' && !designatedUser.value) {
+    return { message: '请选择指定打手', fieldId: 'designation-search' }
+  }
+  return null
+}
+
 async function prefillFromOrder(orderId, mode) {
   recycleOrderId.value = orderId
   recycleMode.value = mode
@@ -370,29 +470,35 @@ async function publishOrder() {
   if (submitting.value) return
   // 发版后长驻旧页面的入口：旧代码可能不认识指定派单，先要求刷新再发单。
   if (appUpdateStore.available) {
-    errorMessage.value = '系统已更新，请刷新页面后再发布订单'
+    showInlineError('系统已更新，请刷新页面后再发布订单')
     return
   }
   // 续单必须确认原单/指定人：预填失败时默认 public 会悄悄把指定单发成公开单。
   if (recycleMode.value === 'repeat' && recyclePrefillFailed.value) {
-    errorMessage.value = '原订单读取失败，无法确认指定打手；请重新打开续单或改用重建订单'
+    showInlineError('原订单读取失败，无法确认指定打手；请重新打开续单或改用重建订单')
     return
   }
   if (recycleMode.value === 'repeat' && repeatSourceTargetId.value && claimMode.value !== 'designated') {
-    errorMessage.value = '原单有接单打手，续单默认指定该打手；如确需公开，请改用「重建订单」'
+    showInlineError('原单有接单打手，续单默认指定该打手；如确需公开，请改用「重建订单」')
     return
   }
   if (claimMode.value === 'designated' && !designatedUser.value) {
-    errorMessage.value = '请选择指定打手'
+    showFieldValidation('请选择指定打手')
     return
   }
   if (!canPublish.value) {
-    errorMessage.value = '游戏、标题和价格都是必填项。'
+    const missing = resolveMissingPublishField()
+    if (missing) {
+      showFieldValidation(missing.message, missing.fieldId)
+    } else {
+      showInlineError('游戏、标题和价格都是必填项。')
+    }
     return
   }
 
   submitting.value = true
   errorMessage.value = ''
+  dismissFieldAlert()
   submitStage.value = '创建订单中'
   const attachmentCount = Array.from(formData.value.attachments || []).filter(isUploadFile).length
   try {
@@ -401,18 +507,18 @@ async function publishOrder() {
 
       const attachmentError = validateAttachments(formData.value.attachments)
       if (attachmentError) {
-        errorMessage.value = attachmentError
+        showFieldValidation(attachmentError, 'create-attachments')
         return
       }
 
       const bossContact = formData.value.boss_contact.trim()
       // 老板 2026-10-05 拍板：老板ID必填（打手接单后凭此添加老板好友）
       if (!bossContact) {
-        errorMessage.value = '请填写老板ID'
+        showFieldValidation('请填写老板ID')
         return
       }
       if (bossContact.length > 64) {
-        errorMessage.value = '老板ID不能超过 64 个字符'
+        showFieldValidation('老板ID不能超过 64 个字符')
         return
       }
 
@@ -420,14 +526,18 @@ async function publishOrder() {
       if (formData.value.compensation_enabled) {
         compensationAmount = Number(formData.value.compensation_amount)
         if (!Number.isFinite(compensationAmount) || compensationAmount <= 0) {
-          errorMessage.value = '炸单赔偿金需为大于 0 的金额'
+          showFieldValidation('炸单赔偿金需为大于 0 的金额')
           return
         }
       }
 
       const payoutDelay = parsePayoutDelay(formData.value.payout_delay_days, formData.value.payout_delay_hours)
       if (payoutDelay.error) {
-        errorMessage.value = payoutDelay.error
+        // 「需至少设置天数或小时数」同时提到两者，此时优先回到天数输入框。
+        const payoutFieldId = payoutDelay.error.includes('小时') && !payoutDelay.error.includes('天数')
+          ? 'create-payout-delay-hours'
+          : 'create-payout-delay-days'
+        showFieldValidation(payoutDelay.error, payoutFieldId)
         return
       }
 
@@ -436,7 +546,7 @@ async function publishOrder() {
         ? 1
         : Number(formData.value.max_claims)
       if (!Number.isInteger(maxClaims) || maxClaims < 1 || maxClaims > 100) {
-        errorMessage.value = '最大接单人数需为 1-100 的整数'
+        showFieldValidation('最大接单人数需为 1-100 的整数')
         return
       }
 
@@ -445,7 +555,7 @@ async function publishOrder() {
       if (individualServiceFeeEnabled.value && formData.value.service_fee_enabled && formData.value.service_fee_rate != null && formData.value.service_fee_rate !== '') {
         serviceFeeRate = Number(formData.value.service_fee_rate)
         if (!Number.isFinite(serviceFeeRate) || serviceFeeRate < 0 || serviceFeeRate > 100) {
-          errorMessage.value = '服务费费率需为 0-100 之间的数值'
+          showFieldValidation('服务费费率需为 0-100 之间的数值')
           return
         }
       }
@@ -453,7 +563,7 @@ async function publishOrder() {
       const title = formData.value.title.trim()
       // 标题必填（2026-10-19 老板拍板）：这里再拦一道，后端同样强制
       if (!title) {
-        errorMessage.value = '请填写订单标题'
+        showFieldValidation('请填写订单标题')
         return
       }
       const payload = {
@@ -496,7 +606,7 @@ async function publishOrder() {
         attachmentCount,
       )
       if (!result.success) {
-        errorMessage.value = result.error
+        showInlineError(result.error)
         return
       }
       createdOrderId.value = result.data.id
@@ -511,10 +621,11 @@ async function publishOrder() {
       } catch (error) {
         uploadProgress.value = ''
         createdOrderUploadFailed.value = true
-        errorMessage.value = `订单已创建，但图片上传失败：${error.message || '请稍后重试'}。请勿重新发布同一订单，附件仍保留在表单中。`
+        showInlineError(`订单已创建，但图片上传失败：${error.message || '请稍后重试'}。请勿重新发布同一订单，附件仍保留在表单中。`)
         return
       }
 
+      dismissFieldAlert()
       successMessage.value = '需求发出去了，等陪玩接单。'
       submitStage.value = '即将跳转'
       await new Promise((resolve) => window.setTimeout(resolve, 900))
@@ -575,6 +686,10 @@ onMounted(async () => {
     }
   }
 })
+
+onBeforeUnmount(() => {
+  clearFieldHighlight()
+})
 </script>
 
 <template>
@@ -595,8 +710,15 @@ onMounted(async () => {
       <p v-if="repeatDispatchHint" class="mt-1 text-sm leading-5">{{ repeatDispatchHint }}</p>
     </div>
 
+    <!-- 非字段错误（接口失败/上传失败/续单预检失败）仍用顶部内联 banner；
+         字段校验改用固定在视口顶部的 ViewportAlert，滚动到哪里都能看见。 -->
     <div v-if="errorMessage" class="message-error">{{ errorMessage }}</div>
     <div v-if="successMessage" class="message-success">{{ successMessage }}</div>
+    <ViewportAlert
+      :message="fieldAlert?.message || ''"
+      :nonce="fieldAlert?.nonce || 0"
+      @close="dismissFieldAlert"
+    />
 
     <div v-if="templateMessage" class="message-info">{{ templateMessage }}</div>
 

@@ -106,6 +106,9 @@ watch(
   (tag) => {
     selectedBoosterTagId.value = tag?.id != null ? String(tag.id) : ''
   },
+  // 首次进入时 store 可能已缓存 myTag（例如从其它页面返回），立即同步一次，
+  // 否则下拉框会错误地停在「不绑定」，与上方「当前标签」不一致。
+  { immediate: true },
 )
 
 async function loadBoosterTags() {
@@ -301,67 +304,80 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="page-shell space-y-6">
-    <section class="hero-panel p-6 sm:p-8">
-      <div class="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
-        <div class="space-y-4">
-          <div class="flex items-center gap-5">
-            <div class="relative">
-              <div class="relative flex h-16 w-16 items-center justify-center rounded-[22px] border border-line-1 bg-primary-soft text-2xl font-semibold text-primary">
-                {{ avatarText }}
-              </div>
-            </div>
-            <div class="space-y-2">
-              <div class="flex flex-wrap items-center gap-3">
-                <p class="eyebrow">我的</p>
-                <span :class="roleMeta.badgeClass">{{ roleMeta.label }}</span>
-              </div>
-              <h1 class="section-title">{{ user?.username || '个人中心' }}</h1>
-              <p class="text-sm text-ink-2">{{ user?.email }}</p>
-            </div>
+  <div class="page-shell space-y-4 sm:space-y-5">
+    <!-- 单一根元素：App.vue 的 out-in 过渡要求页面组件只有一个根节点；
+         模板顶层不能留裸注释（注释也会编译成根 vnode），否则会退化成
+         Fragment，离开 /profile 后下一页会一直不可见。 -->
+    <section class="hero-panel p-4 sm:p-5">
+      <div class="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+        <div class="flex min-w-0 items-center gap-3.5">
+          <div class="flex h-12 w-12 shrink-0 items-center justify-center rounded-tile border border-line-1 bg-primary-soft text-xl font-semibold text-primary sm:h-14 sm:w-14">
+            {{ avatarText }}
           </div>
-
-          <!-- “我的”页快捷入口：个人发单数据和发单辅助功能 -->
-          <nav class="profile-shortcuts" aria-label="快捷入口">
-            <router-link v-if="user && user.role !== 'ADMIN'" to="/my-order-analytics" class="btn-secondary !px-4">我的发单数据</router-link>
-            <!-- 黑名单仅发单用户（管理员也算）可用，后端同样按权限 403 兜底 -->
-            <router-link v-if="authStore.canPublish" to="/blacklist" class="btn-secondary !px-4">黑名单</router-link>
-            <router-link v-if="user?.role === 'ADMIN'" to="/admin" class="btn-secondary !px-4">管理后台</router-link>
-            <router-link to="/settings" class="btn-secondary !px-4">设置</router-link>
-            <button type="button" class="btn-ghost !px-4" @click="handleLogout">退出登录</button>
-          </nav>
-        </div>
-
-        <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          <article class="stat-card xl:col-span-1">
-            <p class="text-xs font-medium uppercase tracking-[0.12em] text-ink-2">可用余额</p>
-            <p class="mt-2.5 text-2xl font-semibold tabular-nums text-ink-1">{{ formatPrice(walletStore.wallet?.available_balance ?? 0) }}</p>
-          </article>
-          <router-link :to="{ name: 'deposit' }" class="stat-card group block border-primary/40 bg-primary-soft transition-colors duration-base hover:border-primary" aria-label="查看保证金权益">
-            <div class="flex items-center justify-between gap-2">
-              <p class="text-sm font-medium text-primary">保证金权益</p>
-              <span class="text-primary transition-transform duration-base group-hover:translate-x-0.5" aria-hidden="true">→</span>
+          <div class="min-w-0">
+            <div class="flex flex-wrap items-center gap-2">
+              <p class="eyebrow">我的</p>
+              <span :class="roleMeta.badgeClass">{{ roleMeta.label }}</span>
             </div>
-            <p class="mt-2 text-lg font-semibold tabular-nums text-ink-1">{{ formatPrice(depositBalance) }}</p>
-            <p class="mt-1 text-xs text-ink-2">{{ depositTierLabel }} · 点击查看权益</p>
-          </router-link>
-          <article class="stat-card"><p class="text-sm text-ink-2">账号</p><p class="mt-2 text-lg font-semibold text-ink-1">{{ user?.is_active ? '正常' : '停用' }}</p></article>
+            <h1 class="mt-1 truncate text-lg font-semibold leading-tight text-ink-1 sm:text-xl">{{ user?.username || '个人中心' }}</h1>
+            <p class="mt-0.5 truncate text-xs text-ink-2">{{ user?.email }}</p>
+          </div>
         </div>
+
+        <!-- “我的”页快捷入口：个人发单数据和发单辅助功能 -->
+        <nav class="profile-shortcuts lg:justify-end" aria-label="快捷入口">
+          <router-link v-if="user && user.role !== 'ADMIN'" to="/my-order-analytics" class="btn-secondary min-h-[40px] !px-3.5">我的发单数据</router-link>
+          <!-- 黑名单仅发单用户（管理员也算）可用，后端同样按权限 403 兜底 -->
+          <router-link v-if="authStore.canPublish" to="/blacklist" class="btn-secondary min-h-[40px]">黑名单</router-link>
+          <router-link v-if="user?.role === 'ADMIN'" to="/admin" class="btn-secondary min-h-[40px] !px-3.5">管理后台</router-link>
+          <router-link to="/settings" class="btn-secondary min-h-[40px] !px-3.5">设置</router-link>
+          <button type="button" class="btn-ghost min-h-[40px] !px-3" @click="handleLogout">退出登录</button>
+        </nav>
+      </div>
+
+      <!-- 三个数据压成一行小卡片，避免顶部大面积留白 -->
+      <div class="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5">
+        <article class="stat-card min-w-0 p-3">
+          <p class="truncate text-[11px] font-medium text-ink-3">可用余额</p>
+          <p class="mt-1 truncate text-lg font-semibold leading-6 tabular-nums text-ink-1">{{ formatPrice(walletStore.wallet?.available_balance ?? 0) }}</p>
+        </article>
+        <router-link
+          :to="{ name: 'deposit' }"
+          class="stat-card group block min-w-0 border-primary/40 bg-primary-soft p-3 transition-colors duration-base hover:border-primary"
+          aria-label="查看保证金权益"
+        >
+          <div class="flex items-center justify-between gap-1.5">
+            <p class="truncate text-[11px] font-medium text-primary">保证金权益</p>
+            <span class="shrink-0 text-sm text-primary transition-transform duration-base group-hover:translate-x-0.5" aria-hidden="true">→</span>
+          </div>
+          <p class="mt-1 truncate text-lg font-semibold leading-6 tabular-nums text-ink-1">{{ formatPrice(depositBalance) }}</p>
+          <p class="mt-0.5 truncate text-[11px] text-ink-2">
+            {{ depositTierLabel }}<span class="hidden sm:inline"> · 点击查看权益</span>
+          </p>
+        </router-link>
+        <article class="stat-card col-span-2 flex min-w-0 items-center justify-between gap-3 p-3 sm:col-span-1">
+          <p class="truncate text-[11px] font-medium text-ink-3">账号状态</p>
+          <p class="truncate text-lg font-semibold leading-6 text-ink-1">{{ user?.is_active ? '正常' : '停用' }}</p>
+        </article>
       </div>
     </section>
 
-    <div class="grid gap-6 xl:grid-cols-[1.02fr_0.98fr]">
-      <section class="space-y-6">
-        <article class="surface-card p-6 sm:p-8">
-          <div class="flex items-center justify-between gap-4">
-            <h2 class="text-2xl font-semibold text-ink-1">资料</h2>
-            <span class="text-sm text-ink-3">编辑</span>
+    <!-- lg+ 双栏：主栏资料/密码，侧栏账号绑定/打手标签；无侧栏内容时主栏占满宽度 -->
+    <div
+      class="grid items-start gap-4"
+      :class="showWechatCard || (user && user.role !== 'ADMIN') ? 'lg:grid-cols-[minmax(0,1.15fr)_minmax(0,0.85fr)]' : ''"
+    >
+      <section class="space-y-4">
+        <article class="surface-card p-4 sm:p-5">
+          <div class="flex items-center justify-between gap-3">
+            <h2 class="text-lg font-semibold text-ink-1 sm:text-xl">资料</h2>
+            <span class="text-xs text-ink-3">编辑</span>
           </div>
 
-          <div v-if="profileMessage.text" class="mt-4" :class="messageClass(profileMessage.type)">{{ profileMessage.text }}</div>
+          <div v-if="profileMessage.text" class="mt-3" :class="messageClass(profileMessage.type)">{{ profileMessage.text }}</div>
 
-          <form class="mt-6 space-y-5" @submit.prevent="updateProfile">
-            <div class="grid gap-5 sm:grid-cols-2">
+          <form class="mt-4 space-y-3" @submit.prevent="updateProfile">
+            <div class="grid gap-3 sm:grid-cols-2">
               <div>
                 <label class="label" for="profile-username">昵称</label>
                 <input
@@ -383,159 +399,27 @@ onMounted(async () => {
             </div>
             <div>
               <label class="label" for="profile-bio">简介</label>
-              <textarea id="profile-bio" v-model="profileForm.bio" rows="4" class="input resize-none"></textarea>
+              <textarea id="profile-bio" v-model="profileForm.bio" rows="3" class="input resize-none"></textarea>
             </div>
-            <button class="btn-primary w-full py-3" :disabled="savingProfile">{{ savingProfile ? '保存中...' : '保存' }}</button>
+            <button class="btn-primary min-h-[44px] w-full" :disabled="savingProfile">{{ savingProfile ? '保存中...' : '保存' }}</button>
           </form>
         </article>
 
-        <article v-if="showWechatCard" class="surface-card p-6 sm:p-8">
-          <div class="flex items-center justify-between gap-4">
-            <h2 class="text-2xl font-semibold text-ink-1">账号绑定</h2>
-            <span class="text-sm text-ink-3">微信</span>
+        <article class="surface-card p-4 sm:p-5">
+          <div class="flex items-center justify-between gap-3">
+            <h2 class="text-lg font-semibold text-ink-1 sm:text-xl">密码</h2>
+            <span class="text-xs text-ink-3">安全</span>
           </div>
 
-          <div v-if="wechatMessage.text" class="mt-4" :class="messageClass(wechatMessage.type)">
-            {{ wechatMessage.text }}
-          </div>
+          <div v-if="passwordMessage.text" class="mt-3" :class="messageClass(passwordMessage.type)">{{ passwordMessage.text }}</div>
 
-          <div v-if="wechatBindingError && !wechatBinding" class="mt-5 space-y-3">
-            <div class="message-error">{{ wechatBindingError }}</div>
-            <button type="button" class="btn-secondary !px-5 !py-2.5" @click="loadWechatBinding">重试</button>
-          </div>
-
-          <template v-else-if="wechatBinding">
-            <div v-if="wechatBinding.bound" class="info-tile mt-5">
-              <p class="info-tile__label">已绑定微信</p>
-              <div class="mt-3 flex items-center gap-3">
-                <img
-                  v-if="wechatBinding.avatar_url"
-                  :src="wechatBinding.avatar_url"
-                  alt="微信头像"
-                  class="h-12 w-12 rounded-full object-cover"
-                />
-                <div v-else class="flex h-12 w-12 items-center justify-center rounded-full bg-primary-soft text-lg font-semibold text-primary">
-                  {{ wechatAvatarText }}
-                </div>
-                <div class="min-w-0">
-                  <p class="truncate text-sm font-semibold text-ink-1">{{ wechatBinding.nickname || '微信用户' }}</p>
-                  <span class="mt-1 inline-flex rounded-full bg-success-soft px-2.5 py-0.5 text-xs font-medium text-success">已绑定</span>
-                </div>
-              </div>
-              <dl class="mt-4 grid gap-2 text-xs text-ink-3 sm:grid-cols-2">
-                <div>
-                  <dt>绑定时间</dt>
-                  <dd class="mt-0.5 text-ink-2">{{ formatDateTime(wechatBinding.bound_at) }}</dd>
-                </div>
-                <div v-if="wechatBinding.last_login_at">
-                  <dt>最近微信登录</dt>
-                  <dd class="mt-0.5 text-ink-2">{{ formatDateTime(wechatBinding.last_login_at) }}</dd>
-                </div>
-              </dl>
-            </div>
-
-            <div v-else class="info-tile mt-5">
-              <p class="info-tile__label">微信</p>
-              <p class="mt-2 text-sm leading-6 text-ink-2">
-                尚未绑定微信。绑定后可在登录页使用微信扫码登录。
-              </p>
-            </div>
-
-            <p v-if="!wechatBinding.enabled && wechatBinding.bound" class="message-warning mt-4 text-sm">
-              微信登录已关闭，可解除绑定；关闭期间无法使用微信登录。
-            </p>
-            <p v-else-if="!wechatBinding.enabled && !wechatBinding.bound" class="message-warning mt-4 text-sm">
-              微信功能未开启。
-            </p>
-
-            <div v-if="wechatBinding.enabled || wechatBinding.bound" class="mt-5 flex flex-wrap items-center gap-3">
-              <button
-                v-if="!wechatBinding.bound"
-                type="button"
-                class="btn-primary !px-5 !py-2.5"
-                @click="openBindWechat"
-              >
-                绑定微信
-              </button>
-              <button
-                v-else
-                type="button"
-                class="btn-secondary !px-5 !py-2.5 text-danger"
-                @click="openUnbindWechat"
-              >
-                解除绑定
-              </button>
-              <p class="text-xs leading-5 text-ink-3">绑定或解除前需要验证当前密码。</p>
-            </div>
-          </template>
-        </article>
-
-        <article v-if="user && user.role !== 'ADMIN'" class="surface-card p-6 sm:p-8">
-          <div class="flex items-center justify-between gap-4">
-            <h2 class="text-2xl font-semibold text-ink-1">打手标签</h2>
-            <span class="text-sm text-ink-3">可选</span>
-          </div>
-          <p class="mt-2 text-sm text-ink-2">绑定一次即可，接单时展示给发单方；未绑定不影响接单。</p>
-
-          <div v-if="boosterTagMessage.text" class="mt-4" :class="messageClass(boosterTagMessage.type)">{{ boosterTagMessage.text }}</div>
-
-          <div class="info-tile mt-5">
-            <p class="info-tile__label">当前标签</p>
-            <div class="mt-2 flex flex-wrap items-center gap-2">
-              <BoosterTagBadge v-if="boosterTagsStore.myTag" :tag="boosterTagsStore.myTag" />
-              <span v-else class="text-sm text-ink-3">未绑定标签（可选）</span>
-              <span v-if="boosterTagsStore.myTag?.group_name" class="text-xs text-ink-3">{{ boosterTagsStore.myTag.group_name }}</span>
-            </div>
-          </div>
-
-          <form class="mt-5 space-y-4" @submit.prevent="saveBoosterTag">
-            <div>
-              <label class="label" for="profile-booster-tag">选择标签</label>
-              <select
-                id="profile-booster-tag"
-                v-model="selectedBoosterTagId"
-                class="input"
-                :disabled="savingBoosterTag || boosterTagsStore.loading"
-              >
-                <option value="">不绑定</option>
-                <optgroup v-for="group in boosterTagGroups" :key="group.name" :label="group.name">
-                  <option v-for="tag in group.tags" :key="tag.id" :value="String(tag.id)">{{ tag.name }}</option>
-                </optgroup>
-              </select>
-              <p v-if="boosterTagsStore.loading" class="helper-text">标签加载中...</p>
-              <p v-else-if="!boosterTagsStore.publicTags.length" class="helper-text">暂无可选标签，请联系管理员创建。</p>
-            </div>
-            <div class="flex flex-wrap gap-3">
-              <button type="submit" class="btn-primary !px-5 !py-2.5" :disabled="savingBoosterTag || boosterTagsStore.loading">
-                {{ savingBoosterTag ? '保存中...' : '保存标签' }}
-              </button>
-              <button
-                type="button"
-                class="btn-secondary !px-5 !py-2.5"
-                :disabled="savingBoosterTag || !boosterTagsStore.myTag"
-                @click="clearBoosterTag"
-              >
-                清除标签
-              </button>
-            </div>
-          </form>
-        </article>
-
-        <article class="surface-card p-6 sm:p-8">
-          <div class="flex items-center justify-between gap-4">
-            <h2 class="text-2xl font-semibold text-ink-1">密码</h2>
-            <span class="text-sm text-ink-3">安全</span>
-          </div>
-
-          <div v-if="passwordMessage.text" class="mt-4" :class="messageClass(passwordMessage.type)">{{ passwordMessage.text }}</div>
-
-          <form class="mt-6 space-y-5" @submit.prevent="changePassword">
+          <form class="mt-4 space-y-3" @submit.prevent="changePassword">
             <div>
               <label class="label" for="current-password">当前密码</label>
               <input id="current-password" v-model="passwordForm.currentPassword" type="password" class="input" />
               <p v-if="passwordValidation.currentMissing && (passwordForm.newPassword || passwordForm.confirmPassword)" class="mt-1 text-xs text-danger">请输入当前密码</p>
             </div>
-            <div class="grid gap-5 sm:grid-cols-2">
+            <div class="grid gap-3 sm:grid-cols-2">
               <div>
                 <label class="label" for="new-password">新密码</label>
                 <input
@@ -562,39 +446,173 @@ onMounted(async () => {
                 <p v-if="passwordValidation.confirmMismatch" class="mt-1 text-xs text-danger">两次输入的密码不一致</p>
               </div>
             </div>
-            <button class="btn-secondary w-full py-3" :disabled="changingPassword || !canSubmitPassword">{{ changingPassword ? '提交中...' : '更新密码' }}</button>
+            <button class="btn-secondary min-h-[44px] w-full" :disabled="changingPassword || !canSubmitPassword">{{ changingPassword ? '提交中...' : '更新密码' }}</button>
           </form>
         </article>
       </section>
+
+      <aside v-if="showWechatCard || (user && user.role !== 'ADMIN')" class="space-y-4">
+        <article v-if="showWechatCard" class="surface-card p-4 sm:p-5">
+          <div class="flex items-center justify-between gap-3">
+            <h2 class="text-lg font-semibold text-ink-1 sm:text-xl">账号绑定</h2>
+            <span class="text-xs text-ink-3">微信</span>
+          </div>
+
+          <div v-if="wechatMessage.text" class="mt-3" :class="messageClass(wechatMessage.type)">
+            {{ wechatMessage.text }}
+          </div>
+
+          <div v-if="wechatBindingError && !wechatBinding" class="mt-3 space-y-2.5">
+            <div class="message-error">{{ wechatBindingError }}</div>
+            <button type="button" class="btn-secondary min-h-[40px] !px-4" @click="loadWechatBinding">重试</button>
+          </div>
+
+          <template v-else-if="wechatBinding">
+            <div v-if="wechatBinding.bound" class="info-tile mt-3 p-3">
+              <p class="info-tile__label">已绑定微信</p>
+              <div class="mt-2 flex items-center gap-2.5">
+                <img
+                  v-if="wechatBinding.avatar_url"
+                  :src="wechatBinding.avatar_url"
+                  alt="微信头像"
+                  class="h-10 w-10 rounded-full object-cover"
+                />
+                <div v-else class="flex h-10 w-10 items-center justify-center rounded-full bg-primary-soft text-base font-semibold text-primary">
+                  {{ wechatAvatarText }}
+                </div>
+                <div class="min-w-0">
+                  <p class="truncate text-sm font-semibold text-ink-1">{{ wechatBinding.nickname || '微信用户' }}</p>
+                  <span class="mt-0.5 inline-flex rounded-full bg-success-soft px-2 py-0.5 text-[11px] font-medium text-success">已绑定</span>
+                </div>
+              </div>
+              <dl class="mt-3 grid gap-1.5 text-xs text-ink-3 sm:grid-cols-2">
+                <div>
+                  <dt>绑定时间</dt>
+                  <dd class="mt-0.5 text-ink-2">{{ formatDateTime(wechatBinding.bound_at) }}</dd>
+                </div>
+                <div v-if="wechatBinding.last_login_at">
+                  <dt>最近微信登录</dt>
+                  <dd class="mt-0.5 text-ink-2">{{ formatDateTime(wechatBinding.last_login_at) }}</dd>
+                </div>
+              </dl>
+            </div>
+
+            <div v-else class="info-tile mt-3 p-3">
+              <p class="info-tile__label">微信</p>
+              <p class="mt-1.5 text-xs leading-5 text-ink-2">
+                尚未绑定微信。绑定后可在登录页使用微信扫码登录。
+              </p>
+            </div>
+
+            <p v-if="!wechatBinding.enabled && wechatBinding.bound" class="message-warning mt-3 text-xs">
+              微信登录已关闭，可解除绑定；关闭期间无法使用微信登录。
+            </p>
+            <p v-else-if="!wechatBinding.enabled && !wechatBinding.bound" class="message-warning mt-3 text-xs">
+              微信功能未开启。
+            </p>
+
+            <div v-if="wechatBinding.enabled || wechatBinding.bound" class="mt-4 flex flex-wrap items-center gap-2.5">
+              <button
+                v-if="!wechatBinding.bound"
+                type="button"
+                class="btn-primary min-h-[40px] !px-4"
+                @click="openBindWechat"
+              >
+                绑定微信
+              </button>
+              <button
+                v-else
+                type="button"
+                class="btn-secondary min-h-[40px] !px-4 text-danger"
+                @click="openUnbindWechat"
+              >
+                解除绑定
+              </button>
+              <p class="text-xs leading-5 text-ink-3">绑定或解除前需要验证当前密码。</p>
+            </div>
+          </template>
+        </article>
+
+        <article v-if="user && user.role !== 'ADMIN'" class="surface-card p-4 sm:p-5">
+          <div class="flex items-center justify-between gap-3">
+            <h2 class="text-lg font-semibold text-ink-1 sm:text-xl">打手标签</h2>
+            <span class="text-xs text-ink-3">可选</span>
+          </div>
+          <p class="mt-1 text-xs leading-5 text-ink-2">绑定一次即可，接单时展示给发单方；未绑定不影响接单。</p>
+
+          <div v-if="boosterTagMessage.text" class="mt-3" :class="messageClass(boosterTagMessage.type)">{{ boosterTagMessage.text }}</div>
+
+          <div class="info-tile mt-3 p-3">
+            <p class="info-tile__label">当前标签</p>
+            <div class="mt-1.5 flex flex-wrap items-center gap-2">
+              <BoosterTagBadge v-if="boosterTagsStore.myTag" :tag="boosterTagsStore.myTag" />
+              <span v-else class="text-sm text-ink-3">未绑定标签（可选）</span>
+              <span v-if="boosterTagsStore.myTag?.group_name" class="text-xs text-ink-3">{{ boosterTagsStore.myTag.group_name }}</span>
+            </div>
+          </div>
+
+          <form class="mt-3 space-y-3" @submit.prevent="saveBoosterTag">
+            <div>
+              <label class="label" for="profile-booster-tag">选择标签</label>
+              <select
+                id="profile-booster-tag"
+                v-model="selectedBoosterTagId"
+                class="input"
+                :disabled="savingBoosterTag || boosterTagsStore.loading"
+              >
+                <option value="">不绑定</option>
+                <optgroup v-for="group in boosterTagGroups" :key="group.name" :label="group.name">
+                  <option v-for="tag in group.tags" :key="tag.id" :value="String(tag.id)">{{ tag.name }}</option>
+                </optgroup>
+              </select>
+              <p v-if="boosterTagsStore.loading" class="helper-text">标签加载中...</p>
+              <p v-else-if="!boosterTagsStore.publicTags.length" class="helper-text">暂无可选标签，请联系管理员创建。</p>
+            </div>
+            <div class="flex flex-wrap gap-2.5">
+              <button type="submit" class="btn-primary min-h-[40px] !px-4" :disabled="savingBoosterTag || boosterTagsStore.loading">
+                {{ savingBoosterTag ? '保存中...' : '保存标签' }}
+              </button>
+              <button
+                type="button"
+                class="btn-secondary min-h-[40px] !px-4"
+                :disabled="savingBoosterTag || !boosterTagsStore.myTag"
+                @click="clearBoosterTag"
+              >
+                清除标签
+              </button>
+            </div>
+          </form>
+        </article>
+      </aside>
     </div>
+
+    <PasswordConfirmModal
+      :visible="bindPasswordVisible"
+      title="绑定微信"
+      description="为保护账号安全，请先输入当前密码"
+      confirm-text="继续绑定"
+      :loading="bindPasswordLoading"
+      :error="bindPasswordError"
+      @confirm="confirmBindWechat"
+      @close="bindPasswordVisible = false"
+    />
+
+    <WechatQrModal
+      :visible="bindQrVisible"
+      :config="bindQrConfig"
+      title="绑定微信"
+      @close="bindQrVisible = false"
+    />
+
+    <PasswordConfirmModal
+      :visible="unbindPasswordVisible"
+      title="解除微信绑定"
+      description="解除后该微信将无法登录当前账号"
+      confirm-text="解除绑定"
+      :loading="unbindPasswordLoading"
+      :error="unbindPasswordError"
+      @confirm="confirmUnbindWechat"
+      @close="unbindPasswordVisible = false"
+    />
   </div>
-
-  <PasswordConfirmModal
-    :visible="bindPasswordVisible"
-    title="绑定微信"
-    description="为保护账号安全，请先输入当前密码"
-    confirm-text="继续绑定"
-    :loading="bindPasswordLoading"
-    :error="bindPasswordError"
-    @confirm="confirmBindWechat"
-    @close="bindPasswordVisible = false"
-  />
-
-  <WechatQrModal
-    :visible="bindQrVisible"
-    :config="bindQrConfig"
-    title="绑定微信"
-    @close="bindQrVisible = false"
-  />
-
-  <PasswordConfirmModal
-    :visible="unbindPasswordVisible"
-    title="解除微信绑定"
-    description="解除后该微信将无法登录当前账号"
-    confirm-text="解除绑定"
-    :loading="unbindPasswordLoading"
-    :error="unbindPasswordError"
-    @confirm="confirmUnbindWechat"
-    @close="unbindPasswordVisible = false"
-  />
 </template>

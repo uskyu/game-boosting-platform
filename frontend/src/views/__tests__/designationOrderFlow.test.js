@@ -54,7 +54,7 @@ describe('指定接单：发单页 / 大厅 / 我的派单 / 详情页契约', (
     it('canPublish 在指定模式下要求已选人，提交时兜底提示', () => {
       const canPublish = slice(createSource, 'const canPublish = computed', 'function handleGameChange')
       expect(canPublish).toMatch(/claimMode\.value !== 'designated' \|\| Boolean\(designatedUser\.value\)/)
-      expect(createSource).toMatch(/if \(claimMode\.value === 'designated' && !designatedUser\.value\) \{\s*errorMessage\.value = '请选择指定打手'/)
+      expect(createSource).toMatch(/if \(claimMode\.value === 'designated' && !designatedUser\.value\) \{\s*showFieldValidation\('请选择指定打手'/)
     })
 
     it('payload 带 designated_booster_id，指定模式取指定人 id，公开模式传 null', () => {
