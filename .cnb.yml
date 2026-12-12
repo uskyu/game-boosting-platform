@@ -1,6 +1,6 @@
 main:
   push:
-    - name: diag-no-set
+    - name: diag-pwd
       runner:
         tags: cnb:arch:amd64
         cpus: 4
@@ -9,6 +9,5 @@ main:
       services:
         - docker
       stages:
-        - name: backend-basic
-          timeout: 40m
-          script: cd backend && ls -la | head -5 && python3 --version && pip --version
+        - name: show-pwd
+          script: pwd && ls -la
