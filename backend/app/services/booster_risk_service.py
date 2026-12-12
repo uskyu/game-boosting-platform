@@ -432,6 +432,172 @@ class BoosterRiskService:
             )
         return {"booster_id": booster_id, "days": days, "items": items}
 
+    # ------------------------------------------------------------------
+    # 订单号反查：老板拿订单号来问「这单谁接的、有没有问题」
+    # ------------------------------------------------------------------
+    async def lookup_by_order_id(
+        self, order_id: int, *, days: int = 30
+    ) -> dict[str, Any] | None:
+        """按订单号反查接单打手及其风险画像。
+
+        使用场景：老板把订单号发过来问「这个打手有没有问题」，管理员输单号
+        直接出结论，不用人工翻库。
+
+        ``days`` 只用于计算打手的**历史画像**统计窗口（与列表页保持一致）；
+        订单本身不受窗口限制——老板拿旧单来问也必须查得到。
+
+        返回 None 表示订单不存在；``has_claim=false`` 表示订单存在但无人接单。
+        """
+        order_row = (
+            await self._db.execute(
+                select(
+                    Order.id,
+                    Order.game_name,
+                    Order.title,
+                    Order.price,
+                    Order.status,
+                    Order.created_at,
+                ).where(Order.id == order_id)
+            )
+        ).one_or_none()
+        if order_row is None:
+            return None
+
+        claim_rows = (
+            await self._db.execute(
+                select(
+                    OrderClaim.booster_id,
+                    OrderClaim.status,
+                    OrderClaim.created_at,
+                    OrderClaim.delivered_at,
+                    OrderClaim.approved_deduction,
+                    OrderClaim.delivery_rejection_reason,
+                )
+                .where(OrderClaim.order_id == order_id)
+                .order_by(OrderClaim.created_at.asc())
+            )
+        ).all()
+
+        # 本单上的扣款事实：判断这单是否真的扣过钱
+        penalty_by_booster: dict[int, Decimal] = {}
+        booster_ids = list({int(row.booster_id) for row in claim_rows})
+        if booster_ids:
+            penalty_stmt = (
+                select(
+                    WalletTransaction.booster_id,
+                    func.sum(func.abs(WalletTransaction.amount)),
+                )
+                .where(
+                    WalletTransaction.order_id == order_id,
+                    WalletTransaction.booster_id.in_(booster_ids),
+                    WalletTransaction.type.in_(
+                        (
+                            WalletTransactionType.COMPENSATION_DEDUCT,
+                            WalletTransactionType.CANCEL_COMPENSATION_DEDUCT,
+                            WalletTransactionType.AFTERSALE_DEDUCTION,
+                            WalletTransactionType.AFTERSALE_DEPOSIT_DEDUCTION,
+                        )
+                    ),
+                )
+                .group_by(WalletTransaction.booster_id)
+            )
+            for bid, amount in (await self._db.execute(penalty_stmt)).all():
+                penalty_by_booster[int(bid)] = Decimal(str(amount or 0)).quantize(
+                    Decimal("0.01")
+                )
+
+        # 打手历史画像：复用 scan 的聚合口径，保证与列表页数字一致
+        profiles: dict[int, BoosterRiskRow] = {}
+        if booster_ids:
+            all_rows = await self.scan(
+                days=days,
+                thresholds=RiskThresholds(),
+                only_hits=False,
+                limit=10_000,
+            )
+            profiles = {
+                row.booster_id: row for row in all_rows if row.booster_id in booster_ids
+            }
+            # 窗口内无接单记录的打手补空画像，保证名字/保证金仍能显示
+            missing = [bid for bid in booster_ids if bid not in profiles]
+            if missing:
+                for bid in missing:
+                    profiles[bid] = BoosterRiskRow(
+                        booster_id=bid,
+                        username="",
+                        deposit_balance=_ZERO,
+                        credit_score=None,
+                    )
+                await self._attach_user_facts(
+                    {bid: profiles[bid] for bid in missing}
+                )
+
+        claims = []
+        for row in claim_rows:
+            bid = int(row.booster_id)
+            seconds = None
+            if row.delivered_at is not None and row.created_at is not None:
+                seconds = int((row.delivered_at - row.created_at).total_seconds())
+            profile = profiles.get(bid)
+            claims.append(
+                {
+                    "booster_id": bid,
+                    "booster_name": (profile.username if profile else "")
+                    or f"用户 #{bid}",
+                    "claim_status": row.status.value
+                    if hasattr(row.status, "value")
+                    else str(row.status),
+                    "claimed_at": row.created_at.isoformat()
+                    if row.created_at
+                    else None,
+                    "delivered_at": row.delivered_at.isoformat()
+                    if row.delivered_at
+                    else None,
+                    "claim_to_deliver_seconds": seconds,
+                    "approved_deduction": str(row.approved_deduction)
+                    if row.approved_deduction is not None
+                    else None,
+                    "delivery_rejection_reason": row.delivery_rejection_reason,
+                    "penalty_on_this_order": str(
+                        penalty_by_booster.get(bid, _ZERO)
+                    ),
+                    "deposit_balance": str(profile.deposit_balance)
+                    if profile
+                    else "0.00",
+                    "credit_score": profile.credit_score if profile else None,
+                    "total_claims": profile.total_claims if profile else 0,
+                    "cancelled_claims": profile.cancelled_claims if profile else 0,
+                    "cancel_rate": profile.cancel_rate if profile else 0.0,
+                    "penalty_count": profile.penalty_count if profile else 0,
+                    "penalty_amount": str(profile.penalty_amount)
+                    if profile
+                    else "0.00",
+                    "after_sale_count": profile.after_sale_count if profile else 0,
+                    "fast_delivery_count": profile.fast_delivery_count
+                    if profile
+                    else 0,
+                    "hit_rules": profile.hit_rules if profile else [],
+                }
+            )
+
+        return {
+            "order": {
+                "id": int(order_row.id),
+                "title": order_row.title,
+                "game_name": order_row.game_name,
+                "price": str(order_row.price),
+                "status": order_row.status.value
+                if hasattr(order_row.status, "value")
+                else str(order_row.status),
+                "created_at": order_row.created_at.isoformat()
+                if order_row.created_at
+                else None,
+            },
+            "has_claim": bool(claims),
+            "claims": claims,
+            "profile_days": days,
+        }
+
 
 def get_booster_risk_service(db: AsyncSession) -> BoosterRiskService:
     return BoosterRiskService(db)

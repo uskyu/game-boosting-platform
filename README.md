@@ -82,6 +82,38 @@
 | 数据库 | MySQL 8（utf8mb4）|
 | 部署 | Docker Compose（MySQL + 后端 + 前端，一键起）|
 
+## 仓库与镜像
+
+本仓库在两个平台同步维护，各有分工：
+
+| 平台 | 地址 | 角色 |
+|---|---|---|
+| GitHub | [`uskyu/New-game-platform-api`](https://github.com/uskyu/New-game-platform-api) | 代码托管、CI 校验、社区入口 |
+| CNB（腾讯云原生构建） | [`uskyu/New-game-platform-api`](https://cnb.cool/uskyu/New-game-platform-api) | 主开发环境、国内镜像构建 |
+
+两边都会在 `main` 推送时跑完整测试（后端 pytest + 前端 vitest/build）并构建镜像。
+
+### 镜像地址
+
+国内拉取优先用 CNB 制品库（速度快，实测 ~88MB/s）：
+
+```bash
+docker login docker.cnb.cool -u cnb -p <你的 CNB 访问令牌>
+
+docker pull docker.cnb.cool/uskyu/new-game-platform-api/game-boosting-platform-backend:latest
+docker pull docker.cnb.cool/uskyu/new-game-platform-api/game-boosting-platform-frontend:latest
+```
+
+GitHub Container Registry（海外 / 备用）：
+
+```bash
+docker pull ghcr.io/uskyu/game-boosting-platform-backend:latest
+docker pull ghcr.io/uskyu/game-boosting-platform-frontend:latest
+```
+
+> 镜像名沿用 `game-boosting-platform-*` 前缀，与仓库名不一致是有意的：生产 `.env` 里 pin 的是
+> `sha-<commit>` 标签，改名会打断既有部署链路。
+
 ## 快速开始
 
 ### Docker Compose（推荐）

@@ -74,3 +74,4 @@ uploads/
 
 # 本地 GUI 测试截图产物（不入库）
 gui-test-screenshots/
+.cnb.yml.bak

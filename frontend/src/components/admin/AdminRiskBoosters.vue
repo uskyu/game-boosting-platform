@@ -40,6 +40,59 @@ const meta = ref({
   thresholds: {},
 })
 
+// ── 订单号反查（老板发单号来时的最快路径）──
+// 输入订单号 → 查出接这单的打手、本单表现、以及他的历史风险画像。
+// 订单本身不受时间窗口限制，窗口只影响历史画像的统计范围。
+const lookupInput = ref('')
+const lookupLoading = ref(false)
+const lookupError = ref('')
+const lookupResult = ref(null)
+
+async function runOrderLookup() {
+  const raw = String(lookupInput.value || '').trim().replace(/^#/, '')
+  if (!raw) return
+  if (!/^\d+$/.test(raw)) {
+    lookupError.value = '请输入纯数字订单号'
+    lookupResult.value = null
+    return
+  }
+  lookupLoading.value = true
+  lookupError.value = ''
+  lookupResult.value = null
+  try {
+    const response = await api.get('/admin/risk/order-lookup', {
+      params: { order_id: Number(raw), days: days.value },
+    })
+    lookupResult.value = response.data
+  } catch (err) {
+    // 404 = 订单不存在，这是正常业务结果，单独提示
+    const status = err?.response?.status
+    lookupError.value = status === 404
+      ? `订单 #${raw} 不存在`
+      : (err?.message || '查询失败，请稍后重试')
+  } finally {
+    lookupLoading.value = false
+  }
+}
+
+function clearLookup() {
+  lookupInput.value = ''
+  lookupResult.value = null
+  lookupError.value = ''
+}
+
+// 反查结果里"值得注意"的信号：命中规则、本单被扣款、交付驳回
+function lookupFlags(claim) {
+  const flags = []
+  if (claim.hit_rules?.length) flags.push('命中风险规则')
+  if (Number(claim.penalty_on_this_order || 0) > 0) flags.push('本单已扣款')
+  if (claim.delivery_rejection_reason) flags.push('交付被驳回')
+  if (claim.claim_status === 'CANCELLED') flags.push('名额已撤销')
+  const secs = claim.claim_to_deliver_seconds
+  if (secs != null && secs <= meta.value.fast_delivery_seconds) flags.push('极快交付')
+  return flags
+}
+
 // 可调阈值：默认值与后端一致，改动后重新查询。
 const thresholds = ref({
   cancel_rate: 0.25,
@@ -172,6 +225,119 @@ onMounted(fetchList)
         <button type="button" class="btn-secondary !px-4" :disabled="loading" @click="fetchList">
           {{ loading ? '加载中...' : '刷新' }}
         </button>
+      </div>
+    </div>
+
+    <!-- 订单号反查：老板发单号来问「这单谁接的、有没有问题」时用 -->
+    <div class="mt-4 rounded-tile border border-line-1 bg-surface-2 p-3">
+      <label class="label" for="risk-order-lookup">按订单号查接单打手</label>
+      <div class="flex flex-wrap items-center gap-2">
+        <input
+          id="risk-order-lookup"
+          v-model="lookupInput"
+          type="text"
+          inputmode="numeric"
+          class="input min-h-[40px] flex-1 sm:max-w-xs"
+          placeholder="输入订单号，例如 114"
+          @keyup.enter="runOrderLookup"
+        />
+        <button
+          type="button"
+          class="btn-primary !px-5"
+          :disabled="lookupLoading || !lookupInput.trim()"
+          @click="runOrderLookup"
+        >{{ lookupLoading ? '查询中...' : '查询' }}</button>
+        <button
+          v-if="lookupResult || lookupError"
+          type="button"
+          class="btn-ghost !px-3"
+          @click="clearLookup"
+        >清空</button>
+      </div>
+      <p class="mt-1.5 text-xs leading-5 text-ink-3">
+        订单号不受上方时间窗口限制，旧单也能查；窗口只影响打手历史画像的统计范围。
+      </p>
+
+      <div v-if="lookupError" class="message-error mt-3">{{ lookupError }}</div>
+
+      <!-- 反查结果 -->
+      <div v-if="lookupResult" class="mt-3 space-y-2">
+        <div class="flex flex-wrap items-center gap-2 text-sm">
+          <span class="font-semibold text-ink-1">
+            订单 #{{ lookupResult.order.id }}
+          </span>
+          <span class="text-ink-2">{{ lookupResult.order.title || lookupResult.order.game_name }}</span>
+          <span class="tag !bg-surface-3 !text-ink-1 tabular-nums">{{ formatMoneyFixed(lookupResult.order.price) }}</span>
+          <span class="tag !bg-surface-3 !text-ink-2">{{ lookupResult.order.status }}</span>
+          <span v-if="lookupResult.order.created_at" class="text-xs text-ink-3 tabular-nums">
+            {{ lookupResult.order.created_at.replace('T', ' ').slice(0, 19) }}
+          </span>
+        </div>
+
+        <div v-if="!lookupResult.has_claim" class="empty-panel !py-4">
+          <p class="text-sm text-ink-2">该订单还没有人接单，暂无打手可查。</p>
+        </div>
+
+        <div
+          v-for="claim in lookupResult.claims"
+          :key="claim.booster_id"
+          class="rounded-tile border border-line-1 bg-surface p-3"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-sm font-semibold text-ink-1">{{ claim.booster_name }}</span>
+              <span class="tag !bg-surface-3 !text-ink-2 tabular-nums">ID {{ claim.booster_id }}</span>
+              <span
+                v-for="flag in lookupFlags(claim)"
+                :key="flag"
+                class="tag !bg-danger-soft !text-danger"
+              >{{ flag }}</span>
+            </div>
+            <button
+              type="button"
+              class="btn-ghost btn-compact"
+              @click="goUserDetail({ booster_id: claim.booster_id, username: claim.booster_name })"
+            >去用户管理 →</button>
+          </div>
+
+          <!-- 本单表现 -->
+          <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-2 tabular-nums">
+            <span>名额状态 {{ claim.claim_status }}</span>
+            <span>接单 {{ claim.claimed_at ? claim.claimed_at.replace('T',' ').slice(5,19) : '—' }}</span>
+            <span>
+              交付耗时
+              <strong :class="claim.claim_to_deliver_seconds != null && claim.claim_to_deliver_seconds <= meta.fast_delivery_seconds ? 'text-danger' : ''">
+                {{ claim.claim_to_deliver_seconds != null ? claim.claim_to_deliver_seconds + ' 秒' : '未交付' }}
+              </strong>
+            </span>
+            <span v-if="Number(claim.penalty_on_this_order || 0) > 0" class="text-danger font-semibold">
+              本单扣款 {{ formatMoneyFixed(claim.penalty_on_this_order) }}
+            </span>
+            <span v-if="claim.approved_deduction" class="text-danger">
+              审核扣赔 {{ formatMoneyFixed(claim.approved_deduction) }}
+            </span>
+          </div>
+          <p v-if="claim.delivery_rejection_reason" class="mt-1 text-xs text-warning">
+            交付驳回原因：{{ claim.delivery_rejection_reason }}
+          </p>
+
+          <!-- 历史画像 -->
+          <div class="mt-2 border-t border-line-1 pt-2 text-xs text-ink-2 tabular-nums">
+            <span class="text-ink-3">近 {{ lookupResult.profile_days }} 天画像：</span>
+            撤销 {{ claim.cancelled_claims }}/{{ claim.total_claims }}
+            <template v-if="claim.total_claims">（{{ Math.round(claim.cancel_rate * 100) }}%）</template>
+            · 扣款 {{ claim.penalty_count }} 次 {{ formatMoneyFixed(claim.penalty_amount) }}
+            · 售后 {{ claim.after_sale_count }}
+            · 极快交付 {{ claim.fast_delivery_count }} 次
+            · 保证金 {{ formatMoneyFixed(claim.deposit_balance) }}
+            · 信用分 {{ claim.credit_score ?? '—' }}
+            <span
+              v-for="label in claim.hit_rule_labels"
+              :key="`l-${label}`"
+              class="tag ml-1 !bg-danger-soft !text-danger"
+            >{{ label }}</span>
+          </div>
+        </div>
       </div>
     </div>
 

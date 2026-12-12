@@ -12,7 +12,7 @@
 from decimal import Decimal
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.api.deps import DatabaseSession, get_current_admin
@@ -93,6 +93,60 @@ class RiskEvidenceResponse(BaseModel):
     booster_id: int
     days: int
     items: list[RiskEvidenceItem]
+
+
+class OrderLookupOrderInfo(BaseModel):
+    """反查到的订单基本信息。"""
+
+    id: int
+    title: str | None = None
+    game_name: str | None = None
+    price: str
+    status: str
+    created_at: str | None = None
+
+
+class OrderLookupClaim(BaseModel):
+    """该订单上某个名额的接单人 + 本单表现 + 历史画像。"""
+
+    booster_id: int
+    booster_name: str
+    claim_status: str = Field(description="名额状态：CLAIMED/DELIVERED/SETTLED/CANCELLED")
+    claimed_at: str | None = None
+    delivered_at: str | None = None
+    claim_to_deliver_seconds: int | None = Field(
+        default=None, description="接单到交付秒数；未交付为 null"
+    )
+    approved_deduction: str | None = Field(default=None, description="审核时扣除的炸单赔偿")
+    delivery_rejection_reason: str | None = Field(
+        default=None, description="交付被驳回的原因（最近一次）"
+    )
+    penalty_on_this_order: str = Field(
+        default="0.00", description="本单实际扣划的打手款项合计"
+    )
+    # 历史画像（窗口内，与嫌疑列表同口径）
+    deposit_balance: str = "0.00"
+    credit_score: int | None = None
+    total_claims: int = 0
+    cancelled_claims: int = 0
+    cancel_rate: float = 0.0
+    penalty_count: int = 0
+    penalty_amount: str = "0.00"
+    after_sale_count: int = 0
+    fast_delivery_count: int = 0
+    hit_rules: list[str] = Field(default_factory=list, description="命中的规则 key")
+    hit_rule_labels: list[str] = Field(default_factory=list, description="规则中文名")
+
+
+class OrderLookupResponse(BaseModel):
+    """订单号反查结果。"""
+
+    order: OrderLookupOrderInfo
+    has_claim: bool = Field(description="该订单是否已被接单")
+    claims: list[OrderLookupClaim] = Field(
+        default_factory=list, description="各名额的接单人（未被接单时为空）"
+    )
+    profile_days: int = Field(description="历史画像统计窗口天数")
 
 
 @router.get(
@@ -198,4 +252,46 @@ async def risk_booster_evidence(
         booster_id=payload["booster_id"],
         days=payload["days"],
         items=[RiskEvidenceItem(**item) for item in payload["items"]],
+    )
+
+
+@router.get(
+    "/order-lookup",
+    response_model=OrderLookupResponse,
+    summary="按订单号反查接单打手",
+    description=(
+        "老板把订单号发过来时用它一步查出：这单谁接的、本单表现（撤销/交付耗时/"
+        "扣款/驳回原因）、以及该打手在统计窗口内的历史风险画像。订单本身不受"
+        "窗口限制，旧单也能查。"
+    ),
+)
+async def lookup_order_booster(
+    db: DatabaseSession,
+    current_admin: Annotated[User, Depends(get_current_admin)],
+    order_id: int = Query(ge=1, description="订单号"),
+    days: int = Query(30, ge=1, le=180, description="历史画像统计窗口天数"),
+) -> OrderLookupResponse:
+    """按订单号反查接单打手及风险画像。
+
+    与嫌疑列表同口径（复用同一聚合 service），避免两处数字不一致。
+    """
+    service = get_booster_risk_service(db)
+    payload = await service.lookup_by_order_id(order_id, days=days)
+    if payload is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"订单 #{order_id} 不存在",
+        )
+    claims = [
+        OrderLookupClaim(
+            **item,
+            hit_rule_labels=[RULE_LABELS.get(k, k) for k in item.get("hit_rules", [])],
+        )
+        for item in payload["claims"]
+    ]
+    return OrderLookupResponse(
+        order=OrderLookupOrderInfo(**payload["order"]),
+        has_claim=payload["has_claim"],
+        claims=claims,
+        profile_days=payload["profile_days"],
     )

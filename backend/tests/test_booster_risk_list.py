@@ -277,3 +277,127 @@ async def test_only_hits_false_includes_clean_boosters(
     assert len(items) == 1
     assert items[0]["booster_id"] == booster_id
     assert items[0]["hit_rules"] == []
+
+
+# ---------------------------------------------------------------------------
+# 订单号反查（老板发单号来时的最快路径）
+# ---------------------------------------------------------------------------
+
+ORDER_LOOKUP = "/admin/risk/order-lookup"
+
+
+async def test_order_lookup_requires_admin(client: AsyncClient, booster_user: dict):
+    """普通打手无权按订单号反查。"""
+    resp = await client.get(
+        ORDER_LOOKUP, params={"order_id": 1}, headers=auth_header(booster_user)
+    )
+    assert resp.status_code == 403, resp.text
+
+
+async def test_order_lookup_not_found(client: AsyncClient, admin_user: dict):
+    """订单不存在返回 404，文案带订单号。"""
+    resp = await client.get(
+        ORDER_LOOKUP, params={"order_id": 999999}, headers=auth_header(admin_user)
+    )
+    assert resp.status_code == 404, resp.text
+    assert "999999" in resp.json()["detail"]
+
+
+async def test_order_lookup_without_claim(
+    client: AsyncClient, admin_user: dict, db_session
+):
+    """订单存在但无人接单：has_claim=false，claims 为空，仍返回订单信息。"""
+    admin_id = (await db_session.execute(
+        select(User).where(User.email == "admin_test@example.com")
+    )).scalar_one().id
+    order = await _make_order_row(db_session, publisher_id=admin_id)
+
+    resp = await client.get(
+        ORDER_LOOKUP, params={"order_id": order.id}, headers=auth_header(admin_user)
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["has_claim"] is False
+    assert body["claims"] == []
+    assert body["order"]["id"] == order.id
+
+
+async def test_order_lookup_returns_claim_and_profile(
+    client: AsyncClient,
+    admin_user: dict,
+    booster_user: dict,
+    db_session,
+):
+    """有接单记录时返回打手名、本单表现与历史画像（与列表同口径）。"""
+    booster_id = await _promote_booster(db_session, "booster@example.com")
+    admin_id = (await db_session.execute(
+        select(User).where(User.email == "admin_test@example.com")
+    )).scalar_one().id
+    order = await _make_order_row(db_session, publisher_id=admin_id)
+    claimed_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=1)
+    await _make_claim(
+        db_session,
+        order_id=order.id,
+        booster_id=booster_id,
+        status=ClaimLifecycleStatus.DELIVERED,
+        claimed_at=claimed_at,
+        delivered_at=claimed_at + timedelta(seconds=45),
+    )
+
+    resp = await client.get(
+        ORDER_LOOKUP, params={"order_id": order.id}, headers=auth_header(admin_user)
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["has_claim"] is True
+    assert body["order"]["id"] == order.id
+    claim = body["claims"][0]
+    assert claim["booster_id"] == booster_id
+    assert claim["booster_name"] == "TestBooster"
+    assert claim["claim_status"] == "DELIVERED"
+    # 本单表现：接单到交付 45 秒
+    assert claim["claim_to_deliver_seconds"] == 45
+    # 历史画像字段齐全（值与列表口径一致，这里只校验存在与类型）
+    assert claim["total_claims"] >= 1
+    assert isinstance(claim["hit_rules"], list)
+    assert "profile_days" in body
+
+
+async def test_order_lookup_ignores_time_window_for_order(
+    client: AsyncClient,
+    admin_user: dict,
+    booster_user: dict,
+    db_session,
+):
+    """订单本身不受 days 限制：窗口外的老订单依然能查到。
+
+    窗口只影响打手历史画像的统计范围。
+    """
+    booster_id = await _promote_booster(db_session, "booster@example.com")
+    admin_id = (await db_session.execute(
+        select(User).where(User.email == "admin_test@example.com")
+    )).scalar_one().id
+    order = await _make_order_row(db_session, publisher_id=admin_id)
+    # 接单时间在 200 天前，远超 days=7 的窗口
+    old = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=200)
+    await _make_claim(
+        db_session,
+        order_id=order.id,
+        booster_id=booster_id,
+        status=ClaimLifecycleStatus.SETTLED,
+        claimed_at=old,
+    )
+
+    resp = await client.get(
+        ORDER_LOOKUP,
+        params={"order_id": order.id, "days": 7},
+        headers=auth_header(admin_user),
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    # 订单与接单人依然返回
+    assert body["has_claim"] is True
+    assert body["claims"][0]["booster_id"] == booster_id
+    assert body["profile_days"] == 7
+    # 但历史画像窗口内没有他的接单记录
+    assert body["claims"][0]["total_claims"] == 0
