@@ -1,15 +1,67 @@
+# CNB 云端构建配置（主开发平台）
+#
+# 分工（2026-12-12）：
+# - CNB 为主仓库 + 主构建：推 docker.cnb.cool（国内拉取快，实测 88MB/s）
+# - GitHub 保留同名仓库，继续用 GitHub Actions 推 ghcr.io（双保险 + 引流）
+# - 镜像名沿用 game-boosting-platform-* 字面量，不打断生产 .env 的 sha tag
+#
+# !! 两个必踩的坑（2026-12-12 实测，不要再踩）!!
+# 1. CNB 默认构建环境（含 cnbcool/default-build-env）里没有 python3/node/npm，
+#    只有 docker。必须在 stage 上用 image 指定带工具链的镜像。
+# 2. 构建失败时 CNB 页面显示「通过」+ `0/1`（0 成功 / 1 失败），极易误判。
+#    查真实状态必须用 `cnb build get-build-status --repo <repo> --sn <sn>`。
+
 main:
   push:
-    - name: diag-env-images
+    - name: build-and-push
       runner:
         tags: cnb:arch:amd64
         cpus: 4
       services:
         - docker
       stages:
-        - name: try-python-image
+        - name: 后端测试
           image: python:3.10-slim
-          script: python3 --version && echo PY_OK
-        - name: try-node-image
+          timeout: 40m
+          script: cd backend && pip install -q -r requirements.txt && python -m pytest -q --no-header
+        - name: 前端构建与测试
           image: node:20-alpine
-          script: node --version && npm --version && echo NODE_OK
+          timeout: 20m
+          script: cd frontend && npm ci --silent && npm run build && npx vitest run --reporter=dot
+        - name: 构建并推送后端镜像
+          timeout: 30m
+          script: IMG="docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-backend" && docker build -t "$IMG:latest" -t "$IMG:sha-${CNB_COMMIT}" --target production ./backend && docker push "$IMG:latest" && docker push "$IMG:sha-${CNB_COMMIT}"
+        - name: 构建并推送前端镜像
+          timeout: 30m
+          script: IMG="docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-frontend" && docker build -t "$IMG:latest" -t "$IMG:sha-${CNB_COMMIT}" --target production ./frontend && docker push "$IMG:latest" && docker push "$IMG:sha-${CNB_COMMIT}"
+
+  vscode:
+    - runner:
+        cpus: 8
+      services:
+        - vscode
+        - docker
+
+# 其他分支：只验证不推镜像，避免污染制品库
+$:
+  push:
+    - name: check-only
+      runner:
+        tags: cnb:arch:amd64
+        cpus: 4
+      stages:
+        - name: 后端测试
+          image: python:3.10-slim
+          timeout: 40m
+          script: cd backend && pip install -q -r requirements.txt && python -m pytest -q --no-header
+        - name: 前端构建与测试
+          image: node:20-alpine
+          timeout: 20m
+          script: cd frontend && npm ci --silent && npm run build && npx vitest run --reporter=dot
+
+  vscode:
+    - runner:
+        cpus: 8
+      services:
+        - vscode
+        - docker
