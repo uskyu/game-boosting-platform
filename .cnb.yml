@@ -6,24 +6,29 @@
 # - 镜像名沿用旧字面量 game-boosting-platform-*，避免打断生产 .env 里 pin 的
 #   sha-xxx tag；等 CNB 稳定后再考虑改名。
 #
-# 触发策略：
-# - main 分支 push → 自动跑测试 + 构建双镜像
-# - 其他分支 / PR → 只跑测试，不推镜像
-# - 手动「运行任务」→ lab 自检（保留原有沙盒用法）
+# 语法要点（官方 docs.cnb.cool/zh/build/grammar.html）：
+# - 分支键：main 精确匹配；$ 是「其他所有分支」兜底（* 不是通配符）
+# - 层级：branch → push → pipeline → stages → stage → script
+# - services 属于 pipeline 级，写在 pipeline 对象里
 
 main:
   push:
-    - services:
+    - name: build-and-push
+      services:
         - docker
       stages:
         - name: 后端测试
           script: |
+            set -euo pipefail
             cd backend
+            python3 -m venv /tmp/venv
+            . /tmp/venv/bin/activate
             pip install -q -r requirements.txt
             python -m pytest -q --no-header
           timeout: 40m
         - name: 前端构建与测试
           script: |
+            set -euo pipefail
             cd frontend
             npm ci --silent
             npm run build
@@ -31,45 +36,55 @@ main:
           timeout: 20m
         - name: 构建并推送后端镜像
           script: |
+            set -euo pipefail
             echo "$CNB_TOKEN" | docker login docker.cnb.cool -u cnb --password-stdin
-            docker build -t "docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-backend:latest" \
-                         -t "docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-backend:sha-${CNB_COMMIT}" \
-                         --target production ./backend
-            docker push "docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-backend:latest"
-            docker push "docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-backend:sha-${CNB_COMMIT}"
+            IMG="docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-backend"
+            docker build -t "$IMG:latest" -t "$IMG:sha-${CNB_COMMIT}" --target production ./backend
+            docker push "$IMG:latest"
+            docker push "$IMG:sha-${CNB_COMMIT}"
           timeout: 30m
         - name: 构建并推送前端镜像
           script: |
+            set -euo pipefail
             echo "$CNB_TOKEN" | docker login docker.cnb.cool -u cnb --password-stdin
-            docker build -t "docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-frontend:latest" \
-                         -t "docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-frontend:sha-${CNB_COMMIT}" \
-                         --target production ./frontend
-            docker push "docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-frontend:latest"
-            docker push "docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-frontend:sha-${CNB_COMMIT}"
+            IMG="docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-frontend"
+            docker build -t "$IMG:latest" -t "$IMG:sha-${CNB_COMMIT}" --target production ./frontend
+            docker push "$IMG:latest"
+            docker push "$IMG:sha-${CNB_COMMIT}"
           timeout: 30m
 
-# 非 main 分支：只验证不推送，避免污染镜像仓库
-"*":
+  # main 分支也允许云原生开发（日常调试主入口）
+  vscode:
+    - runner:
+        cpus: 8
+      services:
+        - vscode
+        - docker
+
+# 其他分支：只验证不推镜像，避免污染制品库；同时承载云原生开发入口
+$:
   push:
-    - services:
+    - name: check-only
+      services:
         - docker
       stages:
         - name: 后端测试
           script: |
+            set -euo pipefail
             cd backend
+            python3 -m venv /tmp/venv
+            . /tmp/venv/bin/activate
             pip install -q -r requirements.txt
             python -m pytest -q --no-header
           timeout: 40m
         - name: 前端构建与测试
           script: |
+            set -euo pipefail
             cd frontend
             npm ci --silent
             npm run build
             npx vitest run --reporter=dot
           timeout: 20m
-
-# 云原生开发（保留沙盒用法）
-"$":
   vscode:
     - runner:
         cpus: 8
