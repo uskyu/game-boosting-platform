@@ -1,0 +1,78 @@
+# CNB 云端构建配置（主开发平台）
+#
+# 分工（2026-12-12 决定）：
+# - CNB 为主仓库 + 主构建：推 docker.cnb.cool，国内拉取快（实测 88MB/s）
+# - GitHub 保留同名仓库，继续用 GitHub Actions 推 ghcr.io（双保险 + 引流）
+# - 镜像名沿用旧字面量 game-boosting-platform-*，避免打断生产 .env 里 pin 的
+#   sha-xxx tag；等 CNB 稳定后再考虑改名。
+#
+# 触发策略：
+# - main 分支 push → 自动跑测试 + 构建双镜像
+# - 其他分支 / PR → 只跑测试，不推镜像
+# - 手动「运行任务」→ lab 自检（保留原有沙盒用法）
+
+main:
+  push:
+    - services:
+        - docker
+      stages:
+        - name: 后端测试
+          script: |
+            cd backend
+            pip install -q -r requirements.txt
+            python -m pytest -q --no-header
+          timeout: 40m
+        - name: 前端构建与测试
+          script: |
+            cd frontend
+            npm ci --silent
+            npm run build
+            npx vitest run --reporter=dot
+          timeout: 20m
+        - name: 构建并推送后端镜像
+          script: |
+            echo "$CNB_TOKEN" | docker login docker.cnb.cool -u cnb --password-stdin
+            docker build -t "docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-backend:latest" \
+                         -t "docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-backend:sha-${CNB_COMMIT}" \
+                         --target production ./backend
+            docker push "docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-backend:latest"
+            docker push "docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-backend:sha-${CNB_COMMIT}"
+          timeout: 30m
+        - name: 构建并推送前端镜像
+          script: |
+            echo "$CNB_TOKEN" | docker login docker.cnb.cool -u cnb --password-stdin
+            docker build -t "docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-frontend:latest" \
+                         -t "docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-frontend:sha-${CNB_COMMIT}" \
+                         --target production ./frontend
+            docker push "docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-frontend:latest"
+            docker push "docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-frontend:sha-${CNB_COMMIT}"
+          timeout: 30m
+
+# 非 main 分支：只验证不推送，避免污染镜像仓库
+"*":
+  push:
+    - services:
+        - docker
+      stages:
+        - name: 后端测试
+          script: |
+            cd backend
+            pip install -q -r requirements.txt
+            python -m pytest -q --no-header
+          timeout: 40m
+        - name: 前端构建与测试
+          script: |
+            cd frontend
+            npm ci --silent
+            npm run build
+            npx vitest run --reporter=dot
+          timeout: 20m
+
+# 云原生开发（保留沙盒用法）
+"$":
+  vscode:
+    - runner:
+        cpus: 8
+      services:
+        - vscode
+        - docker
