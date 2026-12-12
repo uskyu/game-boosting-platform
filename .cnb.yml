@@ -5,10 +5,12 @@
 # - GitHub 保留同名仓库，继续用 GitHub Actions 推 ghcr.io（双保险 + 引流）
 # - 镜像名沿用 game-boosting-platform-* 字面量，不打断生产 .env 的 sha tag
 #
-# !! 两个必踩的坑（2026-12-12 实测，不要再踩）!!
+# !! 三个必踩的坑（2026-12-12 实测，不要再踩）!!
 # 1. CNB 默认构建环境（含 cnbcool/default-build-env）里没有 python3/node/npm，
-#    只有 docker。必须在 stage 上用 image 指定带工具链的镜像。
-# 2. 构建失败时 CNB 页面显示「通过」+ `0/1`（0 成功 / 1 失败），极易误判。
+#    只有 docker。必须用 stage 的 image 指定带工具链的镜像。
+# 2. 后端 pytest 必须连 MySQL。stage 用 python 镜像跑测试，同时用 docker 起
+#    mysql:8.0 并映射端口到 stage 容器可访问的地址（用 --network host 最省事）。
+# 3. 构建失败时 CNB 页面显示「通过」+ `0/1`（0 成功 / 1 失败），极易误判。
 #    查真实状态必须用 `cnb build get-build-status --repo <repo> --sn <sn>`。
 
 main:
@@ -23,7 +25,24 @@ main:
         - name: 后端测试
           image: python:3.10-slim
           timeout: 40m
-          script: cd backend && pip install -q -r requirements.txt && python -m pytest -q --no-header
+          script: |
+            pip install -q -r backend/requirements.txt -r backend/requirements-dev.txt
+            docker run -d --name mysql-test -p 3306:3306 \
+              --tmpfs /var/lib/mysql:rw,size=1024m \
+              -e MYSQL_ROOT_PASSWORD=rootpassword \
+              -e MYSQL_DATABASE=game_boosting \
+              -e MYSQL_USER=boosting_user \
+              -e MYSQL_PASSWORD=boosting_password \
+              mysql:8.0
+            for i in $(seq 1 90); do
+              docker exec mysql-test mysqladmin ping -h127.0.0.1 -uroot -prootpassword --silent && break
+              sleep 2
+            done
+            export DB_URL="mysql+aiomysql://boosting_user:boosting_password@127.0.0.1:3306/game_boosting"
+            export SECRET_KEY=ci-test-secret-key
+            export DEEPSEEK_API_KEY=ci-placeholder
+            export MYSQL_ROOT_PASSWORD=rootpassword
+            cd backend && python -m pytest -q --no-header
         - name: 前端构建与测试
           image: node:20-alpine
           timeout: 20m
@@ -49,11 +68,9 @@ $:
       runner:
         tags: cnb:arch:amd64
         cpus: 4
+      services:
+        - docker
       stages:
-        - name: 后端测试
-          image: python:3.10-slim
-          timeout: 40m
-          script: cd backend && pip install -q -r requirements.txt && python -m pytest -q --no-header
         - name: 前端构建与测试
           image: node:20-alpine
           timeout: 20m
