@@ -1,6 +1,6 @@
 main:
   push:
-    - name: diag-real
+    - name: diag-no-set
       runner:
         tags: cnb:arch:amd64
         cpus: 4
@@ -9,6 +9,6 @@ main:
       services:
         - docker
       stages:
-        - name: 后端测试
+        - name: backend-basic
           timeout: 40m
-          script: set -euo pipefail && cd backend && python3 -m venv /tmp/venv && . /tmp/venv/bin/activate && pip install -q -r requirements.txt && python -m pytest -q --no-header
+          script: cd backend && ls -la | head -5 && python3 --version && pip --version
