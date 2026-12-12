@@ -1,7 +1,65 @@
-# 最小化诊断配置：验证 CNB 能否执行 stage
+# CNB 云端构建配置（主开发平台）
+#
+# 分工（2026-12-12）：
+# - CNB 为主仓库 + 主构建：推 docker.cnb.cool（国内拉取快）
+# - GitHub 保留同名仓库，继续用 GitHub Actions 推 ghcr.io（双保险 + 引流）
+# - 镜像名沿用 game-boosting-platform-* 字面量，不打断生产 .env 的 sha tag
+#
+# !! 重要 !! script 必须用单行字符串（&& 串联）。多行 `script: |` 块在 CNB
+# 会被静默忽略，stage 秒退 0s 且仍报「通过」——2026-12-12 实测踩坑。
+
 main:
   push:
-    - name: smoke
+    - name: build-and-push
+      runner:
+        tags: cnb:arch:amd64
+        cpus: 4
+      docker:
+        image: cnbcool/default-build-env:latest
+      services:
+        - docker
       stages:
-        - name: hello
-          script: echo "CNB_STAGE_EXECUTED at $(date -u +%FT%TZ)"
+        - name: 后端测试
+          timeout: 40m
+          script: set -euo pipefail && cd backend && python3 -m venv /tmp/venv && . /tmp/venv/bin/activate && pip install -q -r requirements.txt && python -m pytest -q --no-header
+        - name: 前端构建与测试
+          timeout: 20m
+          script: set -euo pipefail && cd frontend && npm ci --silent && npm run build && npx vitest run --reporter=dot
+        - name: 构建并推送后端镜像
+          timeout: 30m
+          script: set -euo pipefail && echo "$CNB_TOKEN" | docker login docker.cnb.cool -u cnb --password-stdin && IMG="docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-backend" && docker build -t "$IMG:latest" -t "$IMG:sha-${CNB_COMMIT}" --target production ./backend && docker push "$IMG:latest" && docker push "$IMG:sha-${CNB_COMMIT}"
+        - name: 构建并推送前端镜像
+          timeout: 30m
+          script: set -euo pipefail && echo "$CNB_TOKEN" | docker login docker.cnb.cool -u cnb --password-stdin && IMG="docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-frontend" && docker build -t "$IMG:latest" -t "$IMG:sha-${CNB_COMMIT}" --target production ./frontend && docker push "$IMG:latest" && docker push "$IMG:sha-${CNB_COMMIT}"
+
+  vscode:
+    - runner:
+        cpus: 8
+      services:
+        - vscode
+        - docker
+
+$:
+  push:
+    - name: check-only
+      runner:
+        tags: cnb:arch:amd64
+        cpus: 4
+      docker:
+        image: cnbcool/default-build-env:latest
+      services:
+        - docker
+      stages:
+        - name: 后端测试
+          timeout: 40m
+          script: set -euo pipefail && cd backend && python3 -m venv /tmp/venv && . /tmp/venv/bin/activate && pip install -q -r requirements.txt && python -m pytest -q --no-header
+        - name: 前端构建与测试
+          timeout: 20m
+          script: set -euo pipefail && cd frontend && npm ci --silent && npm run build && npx vitest run --reporter=dot
+
+  vscode:
+    - runner:
+        cpus: 8
+      services:
+        - vscode
+        - docker
