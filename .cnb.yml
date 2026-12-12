@@ -1,24 +1,87 @@
+# CNB 云端构建配置（主开发平台）
+#
+# 分工（2026-12-12）：
+# - CNB 为主仓库 + 主构建：推 docker.cnb.cool（国内拉取快，实测 88MB/s）
+# - GitHub 保留同名仓库，继续用 GitHub Actions 推 ghcr.io（双保险 + 引流）
+# - 镜像名沿用 game-boosting-platform-* 字面量，不打断生产 .env 的 sha tag
+#
+# !! 四个必踩的坑（2026-12-12 实测，不要再踩）!!
+# 1. CNB 默认构建环境（含 cnbcool/default-build-env）里没有 python3/node/npm，
+#    只有 docker。必须用 stage 的 image 指定带工具链的镜像。
+# 2. 后端 pytest 需要 MySQL：在 stage 里 docker run mysql:8.0 并用
+#    127.0.0.1:3306 连接（实测连通）。tmpfs 必须给到 3GB，1GB 会在
+#    18 分钟测试跑完前被写满导致 MySQL 挂掉、后续用例报 503。
+# 3. Python 必须是 3.12（与 GitHub CI 一致）。3.10 的 fromisoformat 不认
+#    'Z' 后缀，会让 test_hall_digest 的日期断言失败。
+# 4. 构建失败时 CNB 页面显示「通过」+ `0/1`（0 成功 / 1 失败），极易误判。
+#    查真实状态必须用 `cnb build get-build-status --repo <repo> --sn <sn>`。
+
 main:
   push:
-    - name: diag-net
+    - name: build-and-push
       runner:
         tags: cnb:arch:amd64
         cpus: 4
       services:
         - docker
       stages:
-        - name: net-test
+        - name: 后端测试
           image: python:3.12-slim
+          timeout: 40m
           script: |
-            docker run -d --name mysqltest -p 3306:3306 -e MYSQL_ROOT_PASSWORD=rootpw -e MYSQL_DATABASE=game_boosting mysql:8.0
-            for i in $(seq 1 90); do docker exec mysqltest mysqladmin ping -h127.0.0.1 -uroot -prootpw --silent && break; sleep 2; done
-            echo "=== ports ==="
-            docker ps --format '{{.Names}} | {{.Ports}} | {{.Status}}'
-            echo "=== loopback 127.0.0.1 ==="
-            python -c "import socket;s=socket.socket();s.settimeout(3);print('OK' if s.connect_ex(('127.0.0.1',3306))==0 else 'FAIL')"
-            echo "=== host.docker.internal ==="
-            python -c "import socket;s=socket.socket();s.settimeout(3);print('OK' if s.connect_ex(('host.docker.internal',3306))==0 else 'FAIL')" || true
-            echo "=== bridge gateway ==="
-            GW=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')
-            echo "gateway=$GW"
-            python -c "import socket;s=socket.socket();s.settimeout(3);print('OK' if s.connect_ex(('$GW',3306))==0 else 'FAIL')" || true
+            pip install -q -r backend/requirements.txt -r backend/requirements-dev.txt
+            docker run -d --name mysqltest -p 3306:3306 \
+              --tmpfs /var/lib/mysql:rw,size=3072m \
+              -e MYSQL_ROOT_PASSWORD=rootpassword \
+              -e MYSQL_DATABASE=game_boosting \
+              -e MYSQL_USER=boosting_user \
+              -e MYSQL_PASSWORD=boosting_password \
+              mysql:8.0 --max-connections=500
+            for i in $(seq 1 90); do
+              docker exec mysqltest mysqladmin ping -h127.0.0.1 -uroot -prootpassword --silent 2>/dev/null && break
+              sleep 2
+            done
+            export DB_URL="mysql+aiomysql://boosting_user:boosting_password@127.0.0.1:3306/game_boosting"
+            export SECRET_KEY=ci-test-secret-key
+            export DEEPSEEK_API_KEY=ci-placeholder
+            export MYSQL_ROOT_PASSWORD=rootpassword
+            cd backend && python -m pytest -q --no-header
+        - name: 前端构建与测试
+          image: node:20-alpine
+          timeout: 20m
+          script: cd frontend && npm ci --silent && npm run build && npx vitest run --reporter=dot
+        - name: 构建并推送后端镜像
+          timeout: 30m
+          script: IMG="docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-backend" && docker build -t "$IMG:latest" -t "$IMG:sha-${CNB_COMMIT}" --target production ./backend && docker push "$IMG:latest" && docker push "$IMG:sha-${CNB_COMMIT}"
+        - name: 构建并推送前端镜像
+          timeout: 30m
+          script: IMG="docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-frontend" && docker build -t "$IMG:latest" -t "$IMG:sha-${CNB_COMMIT}" --target production ./frontend && docker push "$IMG:latest" && docker push "$IMG:sha-${CNB_COMMIT}"
+
+  vscode:
+    - runner:
+        cpus: 8
+      services:
+        - vscode
+        - docker
+
+# 其他分支：只验证不推镜像，避免污染制品库
+$:
+  push:
+    - name: check-only
+      runner:
+        tags: cnb:arch:amd64
+        cpus: 4
+      services:
+        - docker
+      stages:
+        - name: 前端构建与测试
+          image: node:20-alpine
+          timeout: 20m
+          script: cd frontend && npm ci --silent && npm run build && npx vitest run --reporter=dot
+
+  vscode:
+    - runner:
+        cpus: 8
+      services:
+        - vscode
+        - docker
