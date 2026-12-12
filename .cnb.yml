@@ -1,11 +1,15 @@
 main:
   push:
-    - name: diag-toolchain
+    - name: diag-env-images
       runner:
         tags: cnb:arch:amd64
         cpus: 4
       services:
         - docker
       stages:
-        - name: tools
-          script: for t in python3 python node npm docker; do printf '%-8s ' $t; command -v $t || echo MISSING; done
+        - name: try-python-image
+          image: python:3.10-slim
+          script: python3 --version && echo PY_OK
+        - name: try-node-image
+          image: node:20-alpine
+          script: node --version && npm --version && echo NODE_OK
