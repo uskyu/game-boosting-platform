@@ -92,15 +92,27 @@ function visibleChromeBounds() {
   const viewportHeight = window.visualViewport?.height || window.innerHeight
   const header = document.querySelector('.app-header')
   const tabbar = document.querySelector('.app-tabbar')
+  // 页头内容带（大厅统计卡 + 发布/语音开关那一行）：浮球不能停在这一带的右侧，
+  // 否则会压住语音开关（2026-12-12 老板反馈）。
+  // 用「相对视口顶部的偏移」而非 scrollY 绝对值：顶栏是 sticky 的，
+  // 内容带上沿在滚动时保持贴顶，这个偏移量才是稳定的。
+  const contentLead = document.querySelector('.hall-summary')
 
   // 移动端底部 Tab 固定显示；桌面端 display:none 时高度为 0，自动跳过。
   const headerRect = header?.getBoundingClientRect()
   const tabbarRect = tabbar?.getBoundingClientRect()
+  const contentRect = contentLead?.getBoundingClientRect()
 
   return resolveLeaderboardFloatBounds({
     viewportHeight,
     headerBottom: headerRect?.height > 0 ? headerRect.bottom : null,
     tabbarTop: tabbarRect?.height > 0 ? tabbarRect.top : null,
+    // 内容带只在它确实位于视口上半部时才算（滚下去后它离开视口，
+    // 继续用它算下限会把浮球挤到底部）。clamp 到至少顶栏底边。
+    contentTop:
+      contentRect?.height > 0 && contentRect.bottom > 0 && contentRect.top < viewportHeight * 0.5
+        ? contentRect.bottom
+        : null,
   })
 }
 

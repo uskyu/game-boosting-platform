@@ -371,11 +371,13 @@ export const useOrdersStore = defineStore('orders', () => {
           })
           .map((order) => order.id)
         const notificationPrefs = useSettingsStore().preferences?.notification_settings || {}
-        // 大厅兜底必须服从用户的通知偏好：关闭新订单通知/全局免打扰时不能响。
+        // 大厅兜底必须服从用户的通知偏好：关闭新订单通知 / 全局免打扰 /
+        // 「新单播报」语音开关（new_order_sound 缺失 = 开）时都不能响。
         if (
           freshOrderIds.length
           && notificationPrefs.global_dnd !== true
           && notificationPrefs.SYSTEM_ANNOUNCEMENT !== false
+          && notificationPrefs.new_order_sound !== false
         ) {
           playNewOrderOnceForOrders(freshOrderIds)
         }

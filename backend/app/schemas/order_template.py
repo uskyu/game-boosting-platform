@@ -21,6 +21,8 @@ class OrderTemplatePayload(BaseModel):
     payout_delay_days: int | None = Field(default=None, ge=0, le=30)
     payout_delay_hours: int | None = Field(default=None, ge=0, le=23)
     compensation_amount: Decimal | None = Field(default=None, gt=0, le=100000)
+    # 发布时要求接单打手的保证金余额下限；None = 不限制（老板 2026-12-11）
+    min_deposit_required: Decimal | None = Field(default=None, ge=0, le=100000)
 
     @model_validator(mode="before")
     @classmethod

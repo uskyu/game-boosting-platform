@@ -81,9 +81,24 @@ async def update_site_settings(
     old_hall_sort_mode = setting.hall_sort_mode or "NEWEST"
     if payload.hall_sort_mode is not None:
         setting.hall_sort_mode = payload.hall_sort_mode
+    # 客服 / 社群二维码：字段出现即覆盖（null/空串=清空），未传字段保持不变。
+    # 值变化时记下旧文件，flush 后从磁盘删除，避免留下孤儿图片。
+    removed_qr_urls: list[str | None] = []
+    if "customer_service_qr_url" in payload.model_fields_set:
+        new_qr_url = (payload.customer_service_qr_url or "").strip() or None
+        if new_qr_url != setting.customer_service_qr_url:
+            removed_qr_urls.append(setting.customer_service_qr_url)
+        setting.customer_service_qr_url = new_qr_url
+    if "community_qr_url" in payload.model_fields_set:
+        new_qr_url = (payload.community_qr_url or "").strip() or None
+        if new_qr_url != setting.community_qr_url:
+            removed_qr_urls.append(setting.community_qr_url)
+        setting.community_qr_url = new_qr_url
     setting.updated_by = current_admin.id
     await db.flush()
     await db.refresh(setting)
+    for removed_url in removed_qr_urls:
+        _remove_site_file(removed_url)
     # 进程内缓存失效：放在 refresh 之后、事务 commit 之前。极端情况下另一个
     # 工作进程/请求可能在本事务提交前的一瞬读到旧值，但缓存 15 秒内自愈，
     # 这个窗口可以接受，且不必为此引入跨进程失效机制。
@@ -125,3 +140,87 @@ async def delete_site_logo(
     await db.flush()
     _remove_site_file(old_url)
     return MessageResponse(message="站点 Logo 已恢复默认", success=True)
+
+
+@router.put(
+    "/customer-service-qr",
+    response_model=SiteSettingResponse,
+    summary="上传客服二维码",
+)
+async def upload_customer_service_qr(
+    db: DatabaseSession,
+    current_admin: Annotated[User, Depends(get_current_admin)],
+    qr: UploadFile = File(...),
+) -> SiteSetting:
+    setting = await get_or_create_site_setting(db)
+    old_url = setting.customer_service_qr_url
+    new_url = await save_image_upload(
+        qr, "site", max_size_bytes=10 * 1024 * 1024, db=db
+    )
+    setting.customer_service_qr_url = new_url
+    setting.updated_by = current_admin.id
+    await db.flush()
+    _remove_site_file(old_url)
+    await db.refresh(setting)
+    return setting
+
+
+@router.delete(
+    "/customer-service-qr",
+    response_model=SiteSettingResponse,
+    summary="删除客服二维码",
+)
+async def delete_customer_service_qr(
+    db: DatabaseSession,
+    current_admin: Annotated[User, Depends(get_current_admin)],
+) -> SiteSetting:
+    setting = await get_or_create_site_setting(db)
+    old_url = setting.customer_service_qr_url
+    setting.customer_service_qr_url = None
+    setting.updated_by = current_admin.id
+    await db.flush()
+    _remove_site_file(old_url)
+    await db.refresh(setting)
+    return setting
+
+
+@router.put(
+    "/community-qr",
+    response_model=SiteSettingResponse,
+    summary="上传社群二维码",
+)
+async def upload_community_qr(
+    db: DatabaseSession,
+    current_admin: Annotated[User, Depends(get_current_admin)],
+    qr: UploadFile = File(...),
+) -> SiteSetting:
+    setting = await get_or_create_site_setting(db)
+    old_url = setting.community_qr_url
+    new_url = await save_image_upload(
+        qr, "site", max_size_bytes=10 * 1024 * 1024, db=db
+    )
+    setting.community_qr_url = new_url
+    setting.updated_by = current_admin.id
+    await db.flush()
+    _remove_site_file(old_url)
+    await db.refresh(setting)
+    return setting
+
+
+@router.delete(
+    "/community-qr",
+    response_model=SiteSettingResponse,
+    summary="删除社群二维码",
+)
+async def delete_community_qr(
+    db: DatabaseSession,
+    current_admin: Annotated[User, Depends(get_current_admin)],
+) -> SiteSetting:
+    setting = await get_or_create_site_setting(db)
+    old_url = setting.community_qr_url
+    setting.community_qr_url = None
+    setting.updated_by = current_admin.id
+    await db.flush()
+    _remove_site_file(old_url)
+    await db.refresh(setting)
+    return setting

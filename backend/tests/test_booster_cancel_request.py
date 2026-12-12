@@ -197,6 +197,7 @@ async def test_pending_cancel_request_blocks_delivery_review(
     assert request.status_code == 200, request.text
     dispute = await client.put(
         f"/orders/{order['id']}/dispute",
+        params={"reason": "测试争议原因"},
         headers=auth_header(publisher),
     )
     assert dispute.status_code == 409, dispute.text
@@ -209,6 +210,31 @@ async def test_pending_cancel_request_blocks_delivery_review(
     )
     assert review.status_code == 409, review.text
     assert "取消协商" in review.json()["detail"]
+
+
+async def test_dispute_requires_reason(
+    client: AsyncClient,
+    admin_user: dict,
+    booster_user: dict,
+    make_captcha,
+):
+    """争议原因已改为必填 query 参数：不传 reason 必须在进业务前返回 422。
+
+    订单先接单进入可争议状态，确保 422 只来自缺失的 reason，而不是订单状态检查。
+    """
+    publisher = await _register(client, make_captcha)
+    await _fund(client, admin_user, publisher)
+    order = await _create_order(client, publisher)
+    accepted = await client.put(
+        f"/orders/{order['id']}/accept", headers=auth_header(booster_user)
+    )
+    assert accepted.status_code == 200, accepted.text
+
+    missing_reason = await client.put(
+        f"/orders/{order['id']}/dispute",
+        headers=auth_header(publisher),
+    )
+    assert missing_reason.status_code == 422, missing_reason.text
 
 
 @pytest.mark.asyncio

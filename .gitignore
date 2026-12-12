@@ -71,3 +71,6 @@ uploads/
 # 本地 AI 协作产物（调查/评估报告，不入库）
 .dsh-reports/
 .qoderignore
+
+# 本地 GUI 测试截图产物（不入库）
+gui-test-screenshots/

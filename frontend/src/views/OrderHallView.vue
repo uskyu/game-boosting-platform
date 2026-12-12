@@ -6,6 +6,7 @@ import { useAuthStore } from '@/stores/auth'
 import { useChatStore } from '@/stores/chat'
 import { useNotificationsStore } from '@/stores/notifications'
 import { useOrdersStore } from '@/stores/orders'
+import { useSettingsStore } from '@/stores/settings'
 import { useSiteStore } from '@/stores/site'
 import LeaderboardWidget from '@/components/leaderboard/LeaderboardWidget.vue'
 // 带签名 URL 解析与过期重试的图片组件（COS 私有读图片直连对象存储）
@@ -31,6 +32,7 @@ const authStore = useAuthStore()
 const chatStore = useChatStore()
 const notificationsStore = useNotificationsStore()
 const ordersStore = useOrdersStore()
+const settingsStore = useSettingsStore()
 const siteStore = useSiteStore()
 
 // 抢单倒计时：每秒刷新 now，与 accept_available_at 求差得到剩余等待秒数
@@ -38,12 +40,20 @@ const siteStore = useSiteStore()
 const now = ref(serverNow())
 
 function getAcceptWaitMetaFor(order) {
-  // 被发单人拉黑的订单不展示倒计时（服务端也不会再下发等待字段），
-  // 徽标另行提示「发单人已限制」。
+  // 接不了的订单不展示倒计时（服务端也不会再下发等待字段），徽标另行提示原因。
   if (!isOrderClaimable(order) || order.my_claim || order.accept_blocked) {
     return { remaining: 0, total: 0, state: 'available' }
   }
   return getAcceptWaitMeta(order, now.value)
+}
+
+// accept_blocked 有两种来源，徽标文案必须分开：
+// - 保证金门槛不达标（服务端原因里带「保证金」）：提示门槛，说明提保证金就能接；
+// - 其余（当前只有发单人拉黑）：沿用既有「发单人已限制」。
+function getAcceptBlockedBadge(order) {
+  const reason = String(order.accept_blocked_reason || '')
+  if (reason.includes('保证金')) return `保证金未达标`
+  return '发单人已限制'
 }
 
 function getAcceptWaitLabel(order) {
@@ -103,6 +113,39 @@ const isAuthenticated = computed(() => authStore.isAuthenticated)
 const canPublish = computed(() => authStore.canPublish)
 const publishApplyEnabled = computed(() => siteStore.settings.publish_permission_apply_enabled !== false)
 const isAdmin = computed(() => authStore.isAdmin)
+
+// ── 大厅「新单播报」语音开关（个人偏好，登录用户可见）──
+// 显示状态只认服务端偏好：键缺失一律按「开」处理，与 SYSTEM_ANNOUNCEMENT 的
+// 默认约定一致。preferences 未拉到时也默认开；点击仍可用（helper 以 {} 为基线）。
+const newOrderSoundOn = computed(
+  () => settingsStore.preferences?.notification_settings?.new_order_sound !== false,
+)
+const soundToggleSaving = ref(false)
+const soundToggleError = ref('')
+
+async function toggleNewOrderSound() {
+  if (soundToggleSaving.value) return
+  const next = !newOrderSoundOn.value
+  soundToggleSaving.value = true
+  soundToggleError.value = ''
+  try {
+    // 只改 new_order_sound，其余通知偏好由 store helper 合并保留。
+    const result = await settingsStore.setNotificationPreference('new_order_sound', next)
+    if (result?.success === false) {
+      // 未做本地乐观写入，失败时界面自然停在原状态；这里显式提示，不假装成功。
+      soundToggleError.value = result.error || '语音开关保存失败，请稍后重试'
+      return
+    }
+    // 服务端回写的偏好里必须真带上关闭值：键缺失按「开」处理，会表现为点击无效。
+    if (next === false && settingsStore.preferences?.notification_settings?.new_order_sound !== false) {
+      soundToggleError.value = '语音开关保存失败，请刷新后重试'
+    }
+  } catch (err) {
+    soundToggleError.value = err?.message || '语音开关保存失败，请稍后重试'
+  } finally {
+    soundToggleSaving.value = false
+  }
+}
 
 // 指定单徽标：目标本人看到「指定给我」，发布人/管理员（及其他可见者）看到「指定单」。
 // 只比较订单上的指定人 id，不展示任何账号信息。
@@ -255,12 +298,24 @@ function getMetaChips(order) {
   if (max > 0) {
     chips.push({ key: 'claims', label: `当前情况 ${claimed}/${max}`, tone: 'claims' })
   }
+  // 老板 2026-12-11：发单人设了最低保证金要求时，卡片上明示门槛（需有1000保证金），
+  // 让不达标的打手在大厅就知道接不了，不必点进详情才被拦。
+  const minDeposit = Number(order.min_deposit_required || 0)
+  if (minDeposit > 0) {
+    chips.push({
+      key: 'min-deposit',
+      label: `需有${formatPrice(minDeposit)}保证金`,
+      tone: 'min-deposit',
+    })
+  }
   return chips
 }
 
 function getMetaChipClass(chip) {
   // 当前情况是接单决策的关键数字，用更实的底色；其余两条保持中性，避免卡片内颜色过多。
   if (chip?.tone === 'claims') return 'tag tabular-nums !bg-surface-3 !text-ink-1'
+  // 保证金门槛是「能不能接」的硬条件，用警告色区分，与赔偿金/到账时效的中性色拉开。
+  if (chip?.tone === 'min-deposit') return 'tag tabular-nums !bg-warning-soft !text-warning font-semibold'
   return 'tag tabular-nums !bg-surface-3 !text-ink-2'
 }
 
@@ -773,28 +828,81 @@ onUnmounted(() => {
 
 <template>
   <div class="page-shell order-hall-shell space-y-4 sm:space-y-5">
-    <!-- 发布按钮与统计卡同排：节省纵向空间（统计卡可横向滚动，按钮固定右侧） -->
-    <section class="flex items-stretch gap-2 sm:gap-3">
-      <div class="hall-summary min-w-0 flex-1" aria-label="大厅统计">
+    <!-- 桌面：统计卡 + 发布 + 语音开关同一行。
+         窄屏：统计卡独占一行；发布与语音开关在下一行两端对齐（justify-between），
+         不再各占半行显得松散（老板 2026-12-12 反馈）。 -->
+    <section class="flex flex-wrap items-stretch gap-2 sm:gap-3">
+      <div class="hall-summary min-w-0 basis-full sm:basis-0 sm:flex-1" aria-label="大厅统计">
         <article v-for="item in hallStats" :key="item.key" class="hall-summary__item"><strong :class="item.tone">{{ item.value }}</strong><span>{{ item.label }}</span></article>
       </div>
-      <router-link
-        v-if="isAuthenticated && canPublish"
-        :to="{ name: 'order-create' }"
-        class="btn-primary flex shrink-0 items-center !px-5"
-      >发布订单</router-link>
-      <router-link
-        v-else-if="isAuthenticated && publishApplyEnabled"
-        :to="{ name: 'publish-permission' }"
-        class="btn-secondary flex shrink-0 items-center !px-4 text-center text-xs leading-5 sm:!px-5 sm:text-sm"
-      >申请发单权限</router-link>
-      <span
-        v-else-if="isAuthenticated"
-        class="max-w-[45%] shrink-0 rounded-tile border border-line-1 bg-surface-2 px-2 py-1 text-center text-[11px] leading-4 text-ink-2 sm:max-w-none sm:px-3 sm:text-xs"
-      >发单权限未开通，请联系管理员</span>
+      <!-- 窄屏按钮行容器：w-full + justify-between；sm 起改为内容宽度、回到统计卡右侧 -->
+      <div class="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end sm:gap-3">
+        <router-link
+          v-if="isAuthenticated && canPublish"
+          :to="{ name: 'order-create' }"
+          class="btn-primary flex shrink-0 items-center !px-5"
+        >发布</router-link>
+        <router-link
+          v-else-if="isAuthenticated && publishApplyEnabled"
+          :to="{ name: 'publish-permission' }"
+          class="btn-secondary flex shrink-0 items-center !px-4 text-center text-xs leading-5 sm:!px-5 sm:text-sm"
+        >申请发单权限</router-link>
+        <span
+          v-else-if="isAuthenticated"
+          class="min-w-0 shrink rounded-tile border border-line-1 bg-surface-2 px-2 py-1 text-center text-[11px] leading-4 text-ink-2 sm:px-3 sm:text-xs"
+        >发单权限未开通，请联系管理员</span>
+      <!-- 新单播报语音开关：只静音新订单提示音，通知与卡片不受影响。
+           老板 2026-12-12：去掉文字，做成圆形图标按钮，省下横向空间给统计卡。 -->
+      <button
+        v-if="isAuthenticated"
+        type="button"
+        class="hall-sound-toggle shrink-0"
+        :class="newOrderSoundOn ? 'hall-sound-toggle--on' : 'hall-sound-toggle--off'"
+        :aria-pressed="newOrderSoundOn ? 'true' : 'false'"
+        :aria-label="newOrderSoundOn ? '新单语音播报：已开启，点击关闭' : '新单语音播报：已关闭，点击开启'"
+        :title="newOrderSoundOn
+          ? '新单语音播报：开（点击关闭）'
+          : '新单语音播报：关（点击开启）'"
+        :disabled="soundToggleSaving"
+        data-test="hall-new-order-sound-toggle"
+        @click="toggleNewOrderSound"
+      >
+        <svg
+          v-if="newOrderSoundOn"
+          class="h-5 w-5"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M11 5 6 9H3v6h3l5 4V5Z" />
+          <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+          <path d="M18.5 6a8.5 8.5 0 0 1 0 12" />
+        </svg>
+        <svg
+          v-else
+          class="h-5 w-5"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.9"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <path d="M11 5 6 9H3v6h3l5 4V5Z" />
+          <path d="m16 9 5 6" />
+          <path d="m21 9-5 6" />
+        </svg>
+      </button>
+      </div><!-- /窄屏按钮行 -->
     </section>
 
     <div v-if="error" class="message-error">{{ error }}</div>
+    <div v-if="soundToggleError" class="message-error">{{ soundToggleError }}</div>
 
     <!-- 订单卡网格：桌面宽屏 3 列、中等屏幕 2 列、移动 1 列 -->
     <section
@@ -833,8 +941,9 @@ onUnmounted(() => {
           <div class="flex min-w-0 flex-wrap items-center justify-end gap-1.5">
             <span v-if="getDesignationBadgeLabel(order)" class="tag !bg-primary-soft !text-primary">{{ getDesignationBadgeLabel(order) }}</span>
             <span v-if="isFullOrder(order)" class="badge-cancelled shrink-0">已抢空</span>
-            <!-- 被发单人拉黑：订单仍可点进详情，但不能接单 -->
-            <span v-else-if="order.accept_blocked" class="tag shrink-0 !bg-danger-soft !text-danger">发单人已限制</span>
+            <!-- 看得见但接不了：拉黑与「保证金未达标」都走 accept_blocked，
+                 但原因不同，徽标必须区分，否则会把保证金门槛误读成被拉黑。 -->
+            <span v-else-if="order.accept_blocked" class="tag shrink-0 !bg-danger-soft !text-danger">{{ getAcceptBlockedBadge(order) }}</span>
             <span v-else-if="!isOrderClaimable(order)" :class="[getOrderDisplayBadgeClass(order), 'shrink-0']">{{ getOrderDisplayStatus(order) }}</span>
           </div>
         </div>

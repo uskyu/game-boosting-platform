@@ -131,6 +131,18 @@ class SiteSettingUpdate(BaseModel):
         default=None,
         description="大厅公共列表排序：NEWEST=最新在前，OLDEST=最早在前",
     )
+    # 客服 / 社群二维码图片 URL：字段出现即覆盖（null/空串=清空），
+    # 未传字段保持不变，与 logo 专用上传端点共用同一列。
+    customer_service_qr_url: str | None = Field(
+        default=None,
+        max_length=500,
+        description="客服二维码图片 URL；不传保持不变，null/空串表示清空",
+    )
+    community_qr_url: str | None = Field(
+        default=None,
+        max_length=500,
+        description="社群二维码图片 URL；不传保持不变，null/空串表示清空",
+    )
 
     model_config = ConfigDict(extra="forbid")
 
@@ -183,6 +195,15 @@ class SiteSettingResponse(BaseModel):
     site_description: str | None
     site_logo_url: str | None
     favicon_url: str | None
+    # 客服 / 社群二维码（公开可读：个人中心「我的服务」据此渲染扫码图片）
+    customer_service_qr_url: str | None = Field(
+        default=None,
+        description="客服二维码图片 URL；NULL 表示后台未配置",
+    )
+    community_qr_url: str | None = Field(
+        default=None,
+        description="社群二维码图片 URL；NULL 表示后台未配置",
+    )
     # 大厅「今日已接单」区块全站开关（默认开；公开可读，大厅据此渲染）
     hall_recent_claims_enabled: bool = True
     # 安全设置（公开可读：注册页/接单弹窗据此渲染）

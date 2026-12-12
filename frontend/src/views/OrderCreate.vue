@@ -56,6 +56,7 @@ const FIELD_IDS_BY_VALIDATION_MESSAGE = {
   '请填写老板ID': 'create-boss-contact',
   '老板ID不能超过 64 个字符': 'create-boss-contact',
   '炸单赔偿金需为大于 0 的金额': 'create-compensation',
+  '保证金要求需为大于 0 的金额': 'create-min-deposit',
   '最大接单人数需为 1-100 的整数': 'create-max-claims',
   '服务费费率需为 0-100 之间的数值': 'create-service-fee-rate',
   '请选择指定打手': 'designation-search',
@@ -142,7 +143,8 @@ function applyTemplate(template) {
   formData.value = resetOrderForm({
     game_id: null, game_name: '', title: '', price: '', service_type: '陪玩', notes: '',
     description_raw: '', boss_contact: '', max_claims: 1, compensation_enabled: false,
-    compensation_amount: '', payout_delay_days: '', payout_delay_hours: '',
+    compensation_amount: '', min_deposit_enabled: false, min_deposit_required: '',
+    payout_delay_days: '', payout_delay_hours: '',
     require_delivery_image: true,
     // 模板不存服务费字段，必须在此补默认值，否则留下 undefined 会被提交校验当成非法费率
     service_fee_enabled: false, service_fee_rate: '',
@@ -237,6 +239,9 @@ const formData = ref({
   max_claims: 1,
   compensation_enabled: false,
   compensation_amount: '',
+  // 最低保证金要求：开关默认关，开启后填写金额；留空/关闭 = 不限制
+  min_deposit_enabled: false,
+  min_deposit_required: '',
   // 到账时效：表单保持留空（不预填）。不填时后端按默认 3 天算
   // （老板 2026-10-18），发布人想改再点下面的快捷选项或手填。
   payout_delay_days: '',
@@ -413,6 +418,11 @@ async function prefillFromOrder(orderId, mode) {
       payout_delay_days: order.payout_delay_days ?? '',
       payout_delay_hours: order.payout_delay_hours ?? '',
       require_delivery_image: Boolean(order.require_delivery_image),
+      // 原单的保证金门槛同开关一起回填，重建/续单不能把它丢掉
+      min_deposit_enabled: Number(order.min_deposit_required || 0) > 0,
+      min_deposit_required: Number(order.min_deposit_required || 0) > 0
+        ? String(order.min_deposit_required)
+        : '',
       // 原单附件以对象形态直接进 payload.attachments（含 /uploads/orders/ URL），
       // 用户仍可继续选新图一起发布
       attachments: Array.isArray(order.attachments) ? [...order.attachments] : [],
@@ -531,6 +541,15 @@ async function publishOrder() {
         }
       }
 
+      let minDepositRequired = null
+      if (formData.value.min_deposit_enabled) {
+        minDepositRequired = Number(formData.value.min_deposit_required)
+        if (!Number.isFinite(minDepositRequired) || minDepositRequired <= 0) {
+          showFieldValidation('保证金要求需为大于 0 的金额')
+          return
+        }
+      }
+
       const payoutDelay = parsePayoutDelay(formData.value.payout_delay_days, formData.value.payout_delay_hours)
       if (payoutDelay.error) {
         // 「需至少设置天数或小时数」同时提到两者，此时优先回到天数输入框。
@@ -587,6 +606,10 @@ async function publishOrder() {
       }
       if (compensationAmount != null) {
         payload.compensation_amount = compensationAmount
+      }
+      // 未开启时整个键都不发（后端默认不限制），不能用 null 覆盖历史行为
+      if (minDepositRequired != null) {
+        payload.min_deposit_required = minDepositRequired
       }
       // 从原单带过来的附件（URL 条目）直接进 payload；File 仍走创建后上传
       if (individualServiceFeeEnabled.value) {
@@ -928,6 +951,29 @@ onBeforeUnmount(() => {
           <div v-if="formData.compensation_enabled" class="mt-3">
             <label class="label" for="create-compensation">赔偿金额</label>
             <input id="create-compensation" v-model="formData.compensation_amount" type="number" min="0.01" step="0.01" class="input" placeholder="例如：50" />
+          </div>
+        </div>
+
+        <!-- 最低保证金要求：可不设置；设置后低于该保证金余额的打手无法接单（大厅仍可见） -->
+        <div class="sm:col-span-2 rounded-tile border border-line-1 p-4">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p class="text-sm font-semibold text-ink-1">最低保证金要求</p>
+              <p class="mt-1 text-xs leading-5 text-ink-3">可不设置；设置后低于该保证金余额的打手无法接单（订单仍在大厅可见）</p>
+            </div>
+            <button
+              type="button"
+              :class="formData.min_deposit_enabled ? 'filter-pill-active' : 'filter-pill'"
+              :aria-pressed="formData.min_deposit_enabled"
+              @click="formData.min_deposit_enabled = !formData.min_deposit_enabled"
+            >
+              {{ formData.min_deposit_enabled ? '已开启' : '未开启' }}
+            </button>
+          </div>
+          <div v-if="formData.min_deposit_enabled" class="mt-3">
+            <label class="label" for="create-min-deposit">保证金金额</label>
+            <input id="create-min-deposit" v-model="formData.min_deposit_required" type="number" min="1" step="1" class="input" placeholder="例如：1000" />
+            <p class="mt-1 text-xs text-ink-3">单位：元；可填写小数，按填写值校验打手保证金余额。</p>
           </div>
         </div>
 

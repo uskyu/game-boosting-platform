@@ -178,7 +178,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     const settings = useSettingsStore().preferences?.notification_settings || {}
     if (settings.global_dnd === true || settings[payload.type] === false) return
     // 订单被申请取消：播「有订单申请取消了请及时查看」（与来单/被接手同级的独立提示音）
-    const sound = payload.type === 'ORDER_CANCEL_REQUESTED'
+    let sound = payload.type === 'ORDER_CANCEL_REQUESTED'
       ? 'cancel-requested'
       : payload.type === 'ORDER_ACCEPTED'
         ? 'claimed'
@@ -186,6 +186,11 @@ export const useNotificationsStore = defineStore('notifications', () => {
           ? 'new-order'
           : null
     if (!sound) return
+    // 「新单播报」个人开关默认开启（键缺失 = 开）：只静音新订单语音，
+    // toast 与卡片照常显示；被接手 / 取消申请 / 聊天提示音不受影响。
+    if (sound === 'new-order' && settings.new_order_sound === false) {
+      sound = null
+    }
     useToastsStore().pushToast({
       title: payload.title,
       body: payload.content || '',

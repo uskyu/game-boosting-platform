@@ -22,15 +22,12 @@ describe('admin deposit ledger (保证金流水)', () => {
   })
 
   it('registers an admin-only 保证金流水 tab wired to the ledger component', () => {
-    expect(adminSource).toMatch(/'depositLedger'/)
-    expect(adminSource).toMatch(/保证金流水/)
+    // 2026-12-11：导航改为左侧分组侧栏，adminOnly 取代 v-if="isAdmin"。
+    expect(adminSource).toContain(
+      "key: 'depositLedger', label: '保证金流水', adminOnly: true"
+    )
     expect(adminSource).toMatch(/AdminDepositLedger/)
     expect(adminSource).toMatch(/activeTab === 'depositLedger'/)
-    const tabBlock = adminSource.slice(
-      adminSource.indexOf("activeTab === 'depositLedger'") - 120,
-      adminSource.indexOf("activeTab === 'depositLedger'") + 60
-    )
-    expect(tabBlock).toMatch(/v-if="isAdmin"/)
   })
 
   it('queries the deposit transfer endpoint through the store', () => {

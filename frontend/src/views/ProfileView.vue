@@ -8,6 +8,7 @@ import ProfileServiceGrid from '@/components/profile/ProfileServiceGrid.vue'
 import WechatQrModal from '@/components/WechatQrModal.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useBoosterTagsStore } from '@/stores/boosterTags'
+import { useSiteStore } from '@/stores/site'
 import { useWalletStore } from '@/stores/wallet'
 import { formatDateTime, formatPrice } from '@/utils/display'
 import { getUserRoleMeta } from '@/utils/order'
@@ -19,6 +20,8 @@ const router = useRouter()
 const authStore = useAuthStore()
 const walletStore = useWalletStore()
 const boosterTagsStore = useBoosterTagsStore()
+// 客服 / 社群二维码由后台「站点管理」上传，走公开站点设置下发（无需签名）。
+const siteStore = useSiteStore()
 
 const user = computed(() => authStore.user)
 const roleMeta = computed(() => getUserRoleMeta(user.value?.role || 'USER'))
@@ -69,6 +72,8 @@ const SERVICE_TITLES = {
   password: '账号安全',
   wechat: '账号绑定',
   tag: '打手标签',
+  service: '客服',
+  community: '社群',
 }
 const activeServiceTitle = computed(() => SERVICE_TITLES[activeService.value] || '')
 
@@ -146,6 +151,22 @@ const profileServices = computed(() => {
       icon: 'lock',
       kind: 'panel',
       tone: 'bg-success-soft text-success',
+    },
+    {
+      key: 'service',
+      title: '客服',
+      summary: '扫码添加微信客服',
+      icon: 'service',
+      kind: 'panel',
+      tone: 'bg-success-soft text-success',
+    },
+    {
+      key: 'community',
+      title: '社群',
+      summary: '扫码加入官方社群',
+      icon: 'community',
+      kind: 'panel',
+      tone: 'bg-info-soft text-info',
     },
   ]
 
@@ -458,6 +479,8 @@ onMounted(async () => {
   resetProfileForm()
   consumeWechatQuery()
   loadWechatBinding()
+  // 客服/社群二维码来自公开站点设置：已拉取过则直接命中缓存，不会重复请求
+  siteStore.fetchSettings()
   // 可用余额仅作展示，获取失败静默跳过
   walletStore.fetchWallet()
   if (user.value?.role !== 'ADMIN') {
@@ -765,6 +788,38 @@ onBeforeUnmount(() => {
                 </button>
               </div>
             </form>
+          </div>
+        </template>
+
+        <!-- 客服二维码：后台「站点管理」上传，未配置时展示空状态 -->
+        <template v-else-if="activeService === 'service'">
+          <div v-if="siteStore.settings.customer_service_qr_url" class="text-center">
+            <img
+              :src="siteStore.settings.customer_service_qr_url"
+              alt="客服二维码"
+              class="mx-auto w-48 max-w-full rounded-tile border border-line-1"
+            />
+            <p class="mt-3 text-sm text-ink-2">使用微信扫码添加客服</p>
+          </div>
+          <div v-else class="empty-panel">
+            <p class="empty-state__copy">二维码未配置</p>
+            <p class="mt-1 text-xs text-ink-3">管理员上传后即可在此扫码联系客服。</p>
+          </div>
+        </template>
+
+        <!-- 社群二维码：后台「站点管理」上传，未配置时展示空状态 -->
+        <template v-else-if="activeService === 'community'">
+          <div v-if="siteStore.settings.community_qr_url" class="text-center">
+            <img
+              :src="siteStore.settings.community_qr_url"
+              alt="社群二维码"
+              class="mx-auto w-48 max-w-full rounded-tile border border-line-1"
+            />
+            <p class="mt-3 text-sm text-ink-2">使用微信扫码加入官方社群</p>
+          </div>
+          <div v-else class="empty-panel">
+            <p class="empty-state__copy">二维码未配置</p>
+            <p class="mt-1 text-xs text-ink-3">管理员上传后即可在此扫码加入官方社群。</p>
           </div>
         </template>
       </div>

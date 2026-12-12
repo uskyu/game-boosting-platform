@@ -46,31 +46,23 @@ describe('admin publisher ranking tab wiring', () => {
     compileView(componentSource, 'AdminPublisherRanking.vue')
   })
 
-  it('adds publisherRanking to TAB_KEYS between 发单数据 and 提现处理', () => {
-    const tabKeys = adminSource.match(/const TAB_KEYS = \[[\s\S]*?\]/)
-    expect(tabKeys).not.toBeNull()
-    expect(tabKeys[0]).toContain("'publisherRanking'")
-    // 顺序固定在发单数据（order-analytics）之后、提现处理（withdrawals）之前
-    expect(tabKeys[0].indexOf("'publisherRanking'")).toBeGreaterThan(
-      tabKeys[0].indexOf("'order-analytics'"),
+  it('registers publisherRanking in the tab registry', () => {
+    // 2026-12-11：导航改成左侧分组侧栏，TAB_KEYS 由 ADMIN_TAB_GROUPS 派生。
+    // 断言语义不变：publisherRanking 必须仍是合法 tab，且与 order-analytics
+    // 同属「订单与售后」组（保持原来的相邻关系）。
+    expect(adminSource).toMatch(/const TAB_KEYS = ADMIN_TAB_GROUPS\.flatMap\(/)
+    const ordersGroup = adminSource.slice(
+      adminSource.indexOf("key: 'orders',\n    label: '订单与售后'"),
+      adminSource.indexOf("key: 'finance'"),
     )
-    expect(tabKeys[0].indexOf("'publisherRanking'")).toBeLessThan(
-      tabKeys[0].indexOf("'withdrawals'"),
-    )
+    expect(ordersGroup).toContain("key: 'order-analytics'")
+    expect(ordersGroup).toContain("key: 'publisherRanking'")
   })
 
-  it('renders an admin-only 发单榜 tab after 发单数据 and before 提现处理', () => {
-    const analyticsIndex = adminSource.indexOf('>发单数据</button>')
-    const rankingIndex = adminSource.indexOf('>发单榜</button>')
-    const withdrawalsIndex = adminSource.indexOf('>提现处理</button>')
-    expect(analyticsIndex).toBeGreaterThan(-1)
-    expect(rankingIndex).toBeGreaterThan(analyticsIndex)
-    expect(withdrawalsIndex).toBeGreaterThan(rankingIndex)
-
-    const rankingButton = buttonSnippet(adminSource, '发单榜')
-    expect(rankingButton).toMatch(/v-if="isAdmin"/)
-    expect(rankingButton).toMatch(/activeTab === 'publisherRanking' \? 'tab-pill-active' : 'tab-pill'/)
-    expect(rankingButton).toMatch(/@click="activeTab = 'publisherRanking'"/)
+  it('renders an admin-only 发单榜 entry in the sidebar group', () => {
+    expect(adminSource).toContain("key: 'publisherRanking', label: '发单榜', adminOnly: true")
+    // 共享模块（提现处理）不标 adminOnly，两者仍在同一套分组数据源里
+    expect(adminSource).toContain("key: 'withdrawals', label: '提现处理'")
   })
 
   it('imports and renders AdminPublisherRanking', () => {

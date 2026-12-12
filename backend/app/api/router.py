@@ -61,6 +61,7 @@ from app.api.endpoints.storage import router as storage_router
 from app.api.endpoints.admin_sounds import router as admin_sounds_router
 # 打手标签后台维护（公开列表在 site_router，个人绑定在 users_router）
 from app.api.endpoints.admin_booster_tags import router as admin_booster_tags_router
+from app.api.endpoints.admin_risk import router as admin_risk_router
 # 图片直传（浏览器 -> COS 预签名 PUT + 落地提交）
 from app.api.endpoints.uploads import router as direct_uploads_router
 
@@ -103,6 +104,8 @@ api_router.include_router(direct_uploads_router)
 api_router.include_router(admin_sounds_router)
 # 打手标签 CRUD（仅管理员）
 api_router.include_router(admin_booster_tags_router)
+# 嫌疑打手只读聚合列表 + 证据下钻（老板 2026-12-11）
+api_router.include_router(admin_risk_router)
 api_router.include_router(admin_payment_router)
 api_router.include_router(admin_deposit_router)
 api_router.include_router(admin_service_fee_router)

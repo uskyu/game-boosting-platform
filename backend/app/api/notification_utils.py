@@ -198,7 +198,8 @@ async def deliver_new_order_notifications(job: NewOrderBroadcast) -> int:
             if job.designated_booster_id is not None:
                 content = f"有一张指定给你的新订单「{job.game_name}」，请前往接单"
             else:
-                content = f"管理员发布了新订单「{job.game_name}」，请前往抢单"
+                # 老板 2026-12-11：播报/通知文案去掉「管理员」三字，只留订单本身
+                content = f"发布了新订单「{job.game_name}」，请前往抢单"
             link = f"/orders/{job.order_id}"
             notification_created_at = datetime.now(timezone.utc).replace(
                 microsecond=0, tzinfo=None

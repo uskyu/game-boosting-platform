@@ -199,9 +199,11 @@ describe('管理后台售后管理 tab（AdminView）', () => {
     compileView(adminSource, 'AdminView.vue')
   })
 
-  it('registers the afterSales tab key, button and lazy fetch', () => {
-    expect(adminSource).toMatch(/const TAB_KEYS = \[[^\]]*'afterSales'[^\]]*\]/)
-    expect(adminSource).toMatch(/activeTab === 'afterSales' \? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'afterSales'">售后管理/)
+  it('registers the afterSales tab key, nav entry and lazy fetch', () => {
+    // 2026-12-11：导航改为左侧分组侧栏，TAB_KEYS 由 ADMIN_TAB_GROUPS 派生，
+    // tab 在分组数据源里声明（挂载仍是 activeTab === 'afterSales'）。
+    expect(adminSource).toContain("key: 'afterSales', label: '售后管理'")
+    expect(adminSource).toMatch(/const TAB_KEYS = ADMIN_TAB_GROUPS\.flatMap\(/)
     const watchBlock = slice(adminSource, 'watch(activeTab, (tab) => {', '\n})')
     expect(watchBlock).toMatch(/if \(tab === 'afterSales'\) \{[\s\S]*?fetchAfterSales\(1\)/)
   })

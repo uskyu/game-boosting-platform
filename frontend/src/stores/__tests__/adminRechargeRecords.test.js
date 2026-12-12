@@ -22,19 +22,19 @@ describe('admin payment records (支付记录)', () => {
   })
 
   it('registers a 支付记录 tab wired to the records component', () => {
-    expect(adminSource).toMatch(/'recharges'/)
-    expect(adminSource).toMatch(/支付记录/)
+    expect(adminSource).toContain("key: 'recharges', label: '支付记录', adminOnly: true")
     expect(adminSource).toMatch(/AdminRechargeRecords/)
     expect(adminSource).toMatch(/activeTab === 'recharges'/)
   })
 
   it('is admin-only, same as 支付设置', () => {
-    // tab 按钮必须带 v-if="isAdmin"，否则普通用户也能看到入口
-    const tabBlock = adminSource.slice(
-      adminSource.indexOf("activeTab === 'recharges'") - 120,
-      adminSource.indexOf("activeTab === 'recharges'") + 40
-    )
-    expect(tabBlock).toMatch(/v-if="isAdmin"/)
+    // 2026-12-11：导航改为左侧分组侧栏，adminOnly 取代 v-if="isAdmin"，
+    // 但「普通用户看不到入口」的语义必须保持。
+    expect(adminSource).toContain("key: 'recharges', label: '支付记录', adminOnly: true")
+    expect(adminSource).toContain("key: 'payment', label: '支付设置', adminOnly: true")
+    // 侧栏/移动端只渲染 visibleTabGroups（已按 adminOnly + isAdmin 过滤）
+    expect(adminSource).toMatch(/visibleTabGroups/)
+    expect(adminSource).toMatch(/!tab\.adminOnly \|\| isAdmin\.value/)
   })
 
   it('lists every user recharge and shows callback state', () => {

@@ -50,4 +50,24 @@ describe('leaderboard floating entry bounds', () => {
     expect(bounds.minY).toBe(8)
     expect(bounds.maxY).toBe(14)
   })
+
+  it('keeps the ball below the hall content band so it cannot cover the sound toggle', () => {
+    // 2026-12-12：大厅页浮球曾能停在大厅统计卡/语音开关右侧并压住开关。
+    // contentTop 传入内容带底边，浮球下限必须让到它下面（再留 12px）。
+    const bounds = resolveLeaderboardFloatBounds({
+      viewportHeight: 800,
+      headerBottom: 64,
+      tabbarTop: null,
+      contentTop: 210,
+    })
+
+    expect(bounds.minY).toBe(222) // 210 + CONTENT_GAP(12)
+    expect(clampLeaderboardFloatY(70, bounds)).toBe(222)
+    // 未提供 contentTop 时行为不变，仍只避让顶栏
+    const noContent = resolveLeaderboardFloatBounds({
+      viewportHeight: 800,
+      headerBottom: 64,
+    })
+    expect(noContent.minY).toBe(74)
+  })
 })

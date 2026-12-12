@@ -85,8 +85,14 @@ function messageClass(type) {
 async function saveNotificationSettings() {
   saving.value = true
   message.value = { type: '', text: '' }
+  // 后端整段替换 notification_settings：必须先合并现有偏好，否则会静默
+  // 抹掉本页不管理的键（如大厅「新单播报」new_order_sound）。
   const result = await settingsStore.updatePreferences({
-    notification_settings: { ...localNotificationSettings.value, global_dnd: localDnd.value },
+    notification_settings: {
+      ...(settingsStore.preferences?.notification_settings || {}),
+      ...localNotificationSettings.value,
+      global_dnd: localDnd.value,
+    },
   })
   message.value = result.success
     ? { type: 'success', text: '通知偏好已保存' }
