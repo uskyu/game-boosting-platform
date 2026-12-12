@@ -38,10 +38,88 @@ from app.models.order import ClaimLifecycleStatus, Order, OrderClaim, OrderStatu
 from app.models.order_after_sale import OrderAfterSale
 from app.models.user import User, UserRole
 from app.models.wallet import Wallet, WalletTransaction, WalletTransactionType
+from app.schemas.serializers import serialize_datetime_utc
 
 logger = logging.getLogger(__name__)
 
 _ZERO = Decimal("0.00")
+
+# 订单全流程节点。顺序即时间轴顺序，前端按此渲染节点与相邻间隔。
+TIMELINE_STEPS: tuple[tuple[str, str], ...] = (
+    ("published", "发布"),
+    ("claimed", "接单"),
+    ("delivered", "交付"),
+    ("approved", "审核通过"),
+    ("settled", "结算"),
+)
+
+
+def build_timeline(
+    *,
+    published_at: datetime | None,
+    claimed_at: datetime | None,
+    delivered_at: datetime | None,
+    approved_at: datetime | None,
+    settled_at: datetime | None,
+) -> dict[str, Any]:
+    """把订单的关键时间点拼成一条可读时间轴，并算出每两个节点之间的秒数。
+
+    老板 2026-12-12 反馈：反查结果只给了一个「交付耗时」裸数字，看不出
+    「发布后多久被接单」「交付后多久审核」「审核后多久结算」。这里一次
+    把五段全部算出来，前端直接按节点渲染，不再让管理员自己拿时间戳相减。
+
+    未到达的节点 ``at`` 为 None，``gap_seconds`` 也为 None（不是 0）；
+    ``total_seconds`` 是「已走到的最后节点 - 发布」，用于一眼看总周期。
+    时间全部是库里的 naive UTC，相减不涉及时区换算。
+    """
+    points: dict[str, datetime | None] = {
+        "published": published_at,
+        "claimed": claimed_at,
+        "delivered": delivered_at,
+        "approved": approved_at,
+        "settled": settled_at,
+    }
+
+    steps: list[dict[str, Any]] = []
+    previous: datetime | None = None
+    last_reached: datetime | None = None
+    for key, label in TIMELINE_STEPS:
+        at = points[key]
+        gap_seconds: int | None = None
+        anomalous = False
+        if at is not None:
+            if previous is not None:
+                delta = int((at - previous).total_seconds())
+                if delta >= 0:
+                    gap_seconds = delta
+                else:
+                    # 时间倒流＝数据异常（生产里有老单被人工修补过 created_at，
+                    # 订单 120 就是接单早于发布）。不能静默空格，否则管理员会
+                    # 以为「没记录」，必须显式标出来。
+                    anomalous = True
+            # 基准始终取本节点：即使发布被污染，接单→交付这段仍然是可信的，
+            # 不能因为上一段异常就连带把后面所有间隔都判成异常。
+            previous = at
+            last_reached = at
+        steps.append(
+            {
+                "key": key,
+                "label": label,
+                "at": serialize_datetime_utc(at),
+                "gap_seconds": gap_seconds,
+                "anomalous": anomalous,
+            }
+        )
+
+    # 总耗时只在「发布时间可信」时给出：最后一个节点早于发布说明发布时间
+    # 被人工改过，任何总耗时都是错的，必须给 None 而不是 0。
+    total_seconds: int | None = None
+    if published_at is not None and last_reached is not None:
+        delta = int((last_reached - published_at).total_seconds())
+        if delta > 0 or last_reached == published_at:
+            total_seconds = delta
+
+    return {"steps": steps, "total_seconds": total_seconds}
 
 # 「接单后极快交付」判定阈值（秒）。真人跑一单绝不可能在 5 分钟内完成，
 # 只有直接提交假截图才会这么快。阈值取保守值，避免误报。
@@ -394,9 +472,12 @@ class BoosterRiskService:
                 OrderClaim.status,
                 OrderClaim.created_at,
                 OrderClaim.delivered_at,
+                OrderClaim.approved_at,
+                OrderClaim.settled_at,
                 Order.game_name,
                 Order.price,
                 Order.status.label("order_status"),
+                Order.created_at.label("order_created_at"),
             )
             .join(Order, Order.id == OrderClaim.order_id)
             .where(
@@ -427,10 +508,156 @@ class BoosterRiskService:
                     else str(row.order_status),
                     "claimed_at": row.created_at.isoformat() if row.created_at else None,
                     "delivered_at": delivered.isoformat() if delivered else None,
+                    "approved_at": row.approved_at.isoformat()
+                    if row.approved_at
+                    else None,
+                    "settled_at": row.settled_at.isoformat() if row.settled_at else None,
                     "claim_to_deliver_seconds": seconds,
+                    "timeline": build_timeline(
+                        published_at=row.order_created_at,
+                        claimed_at=row.created_at,
+                        delivered_at=row.delivered_at,
+                        approved_at=row.approved_at,
+                        settled_at=row.settled_at,
+                    ),
                 }
             )
         return {"booster_id": booster_id, "days": days, "items": items}
+
+    # ------------------------------------------------------------------
+    # 打手反查：他的接单列表（含全流程时间轴）
+    # ------------------------------------------------------------------
+    async def booster_claims_with_timeline(
+        self,
+        booster_id: int,
+        *,
+        status: ClaimLifecycleStatus | None = None,
+        keyword: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """返回该打手的接单记录（不限时间窗），每条带完整时间轴。
+
+        刻意**不**按 ``days`` 过滤：老板按打手查单时是要看「他接过哪些单」，
+        把窗口外的历史单藏起来会漏掉惯犯的早期记录。画像仍是窗口口径，
+        两者在界面上分开标注。
+        """
+        from sqlalchemy import and_, or_
+
+        conditions = [OrderClaim.booster_id == booster_id]
+        if status is not None:
+            if status in (
+                ClaimLifecycleStatus.CLAIMED,
+                ClaimLifecycleStatus.DELIVERED,
+            ):
+                conditions.extend(
+                    (
+                        Order.status != OrderStatus.CANCELLED,
+                        OrderClaim.status == status,
+                    )
+                )
+            elif status == ClaimLifecycleStatus.CANCELLED:
+                # 与 list_my_claims 同口径：名额被撤销，或订单整单取消后
+                # 名额仍停在 CLAIMED/DELIVERED 的，都算「已撤销」。
+                conditions.append(
+                    or_(
+                        OrderClaim.status == ClaimLifecycleStatus.CANCELLED,
+                        and_(
+                            Order.status == OrderStatus.CANCELLED,
+                            OrderClaim.status.in_(
+                                (
+                                    ClaimLifecycleStatus.CLAIMED,
+                                    ClaimLifecycleStatus.DELIVERED,
+                                )
+                            ),
+                        ),
+                    )
+                )
+            else:
+                conditions.append(OrderClaim.status == status)
+
+        if keyword and keyword.strip():
+            token = keyword.strip().lstrip("#")
+            pattern = f"%{token}%"
+            token_conditions = [
+                Order.title.ilike(pattern),
+                Order.game_name.ilike(pattern),
+                Order.service_type.ilike(pattern),
+            ]
+            if token.isdigit():
+                token_conditions.append(Order.id == int(token))
+            conditions.append(or_(*token_conditions))
+
+        total = int(
+            (
+                await self._db.execute(
+                    select(func.count(OrderClaim.id))
+                    .join(Order, OrderClaim.order_id == Order.id)
+                    .where(*conditions)
+                )
+            ).scalar()
+            or 0
+        )
+
+        rows = (
+            await self._db.execute(
+                select(
+                    OrderClaim.id,
+                    OrderClaim.status,
+                    OrderClaim.created_at,
+                    OrderClaim.delivered_at,
+                    OrderClaim.approved_at,
+                    OrderClaim.settled_at,
+                    Order.id.label("order_id"),
+                    Order.title,
+                    Order.game_name,
+                    Order.price,
+                    Order.status.label("order_status"),
+                    Order.created_at.label("order_created_at"),
+                )
+                .join(Order, OrderClaim.order_id == Order.id)
+                .where(*conditions)
+                .order_by(OrderClaim.created_at.desc())
+                .offset(max(0, (page - 1) * page_size))
+                .limit(page_size)
+            )
+        ).all()
+
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            claim_status = (
+                row.status.value if hasattr(row.status, "value") else str(row.status)
+            )
+            order_status = (
+                row.order_status.value
+                if hasattr(row.order_status, "value")
+                else str(row.order_status)
+            )
+            # 订单整单取消时，名额实际也已作废，展示层统一成「已撤销」，
+            # 避免出现「订单已取消 / 名额进行中」这种自相矛盾。
+            if order_status == OrderStatus.CANCELLED.value and claim_status in (
+                ClaimLifecycleStatus.CLAIMED.value,
+                ClaimLifecycleStatus.DELIVERED.value,
+            ):
+                claim_status = ClaimLifecycleStatus.CANCELLED.value
+            items.append(
+                {
+                    "order_id": int(row.order_id),
+                    "title": row.title,
+                    "game_name": row.game_name,
+                    "price": str(row.price),
+                    "order_status": order_status,
+                    "claim_status": claim_status,
+                    "timeline": build_timeline(
+                        published_at=row.order_created_at,
+                        claimed_at=row.created_at,
+                        delivered_at=row.delivered_at,
+                        approved_at=row.approved_at,
+                        settled_at=row.settled_at,
+                    ),
+                }
+            )
+        return items, total
 
     # ------------------------------------------------------------------
     # 订单号反查：老板拿订单号来问「这单谁接的、有没有问题」
@@ -457,11 +684,25 @@ class BoosterRiskService:
                     Order.price,
                     Order.status,
                     Order.created_at,
+                    Order.locked_at,
+                    Order.delivered_at,
+                    Order.completed_at,
+                    Order.cancelled_at,
+                    Order.max_claims,
+                    Order.claimed_count,
+                    Order.user_id,
                 ).where(Order.id == order_id)
             )
         ).one_or_none()
         if order_row is None:
             return None
+
+        # 发单人名字：老板查单时最关心「谁发的、谁接的」，一并给出。
+        publisher_name = (
+            await self._db.execute(
+                select(User.username).where(User.id == int(order_row.user_id))
+            )
+        ).scalar_one_or_none()
 
         claim_rows = (
             await self._db.execute(
@@ -470,8 +711,11 @@ class BoosterRiskService:
                     OrderClaim.status,
                     OrderClaim.created_at,
                     OrderClaim.delivered_at,
+                    OrderClaim.approved_at,
+                    OrderClaim.settled_at,
                     OrderClaim.approved_deduction,
                     OrderClaim.delivery_rejection_reason,
+                    OrderClaim.delivery_rejected_at,
                 )
                 .where(OrderClaim.order_id == order_id)
                 .order_by(OrderClaim.created_at.asc())
@@ -539,6 +783,15 @@ class BoosterRiskService:
             if row.delivered_at is not None and row.created_at is not None:
                 seconds = int((row.delivered_at - row.created_at).total_seconds())
             profile = profiles.get(bid)
+            # 时间轴以「订单发布」为起点、以该名额走到的最远节点为终点，
+            # 每段给 interval 秒数，前端直接画节点+耗时。
+            timeline = build_timeline(
+                published_at=order_row.created_at,
+                claimed_at=row.created_at,
+                delivered_at=row.delivered_at,
+                approved_at=row.approved_at,
+                settled_at=row.settled_at,
+            )
             claims.append(
                 {
                     "booster_id": bid,
@@ -553,11 +806,21 @@ class BoosterRiskService:
                     "delivered_at": row.delivered_at.isoformat()
                     if row.delivered_at
                     else None,
+                    "approved_at": row.approved_at.isoformat()
+                    if row.approved_at
+                    else None,
+                    "settled_at": row.settled_at.isoformat()
+                    if row.settled_at
+                    else None,
                     "claim_to_deliver_seconds": seconds,
+                    "timeline": timeline,
                     "approved_deduction": str(row.approved_deduction)
                     if row.approved_deduction is not None
                     else None,
                     "delivery_rejection_reason": row.delivery_rejection_reason,
+                    "delivery_rejected_at": row.delivery_rejected_at.isoformat()
+                    if row.delivery_rejected_at
+                    else None,
                     "penalty_on_this_order": str(
                         penalty_by_booster.get(bid, _ZERO)
                     ),
@@ -592,6 +855,10 @@ class BoosterRiskService:
                 "created_at": order_row.created_at.isoformat()
                 if order_row.created_at
                 else None,
+                "publisher_id": int(order_row.user_id),
+                "publisher_name": publisher_name,
+                "max_claims": int(order_row.max_claims or 1),
+                "claimed_count": int(order_row.claimed_count or 0),
             },
             "has_claim": bool(claims),
             "claims": claims,

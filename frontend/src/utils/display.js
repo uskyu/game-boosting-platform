@@ -270,6 +270,67 @@ export function formatMoneyFixed(value) {
   return fixedPriceFormatter.format(Number.isNaN(numericValue) ? 0 : numericValue)
 }
 
+/**
+ * 秒数 → 人话耗时。后台嫌疑排查用：老板要一眼看懂每段花了多久，
+ * 不接受 "3725s" 这种裸秒数。
+ *
+ *   45     → 45秒
+ *   95     → 1分35秒
+ *   3725   → 1小时2分
+ *   90000  → 1天1小时
+ *
+ * 精度按量级递减：超过 1 小时不再给秒（噪声），超过 1 天不再给分。
+ * ``null`` / 非法 / 负数返回 ``—``，调用方不必自己判空。
+ */
+export function formatDurationSeconds(seconds) {
+  if (seconds == null || seconds === '') return '—'
+  const total = Number(seconds)
+  if (!Number.isFinite(total) || total < 0) return '—'
+  const rounded = Math.round(total)
+  if (rounded < 60) return `${rounded}秒`
+
+  const minutes = Math.floor(rounded / 60)
+  const restSeconds = rounded % 60
+  if (minutes < 60) {
+    return restSeconds ? `${minutes}分${restSeconds}秒` : `${minutes}分`
+  }
+
+  const hours = Math.floor(minutes / 60)
+  const restMinutes = minutes % 60
+  if (hours < 24) {
+    return restMinutes ? `${hours}小时${restMinutes}分` : `${hours}小时`
+  }
+
+  const days = Math.floor(hours / 24)
+  const restHours = hours % 24
+  return restHours ? `${days}天${restHours}小时` : `${days}天`
+}
+
+/**
+ * 时间轴上两个节点之间的等待时长，附带语义提示。
+ * 只在「间隔明显异常」时给提示语，避免每段都堆标签。
+ */
+export function timelineGapHint(key, gapSeconds) {
+  if (gapSeconds == null) return ''
+  const seconds = Number(gapSeconds)
+  if (!Number.isFinite(seconds)) return ''
+  if (key === 'claimed') {
+    // 发布→接单：秒接说明是盯着大厅抢单，也可能是脚本
+    if (seconds <= 5) return '秒接'
+    return ''
+  }
+  if (key === 'delivered') {
+    if (seconds <= 300) return '极快交付'
+    if (seconds <= 1800) return '很快'
+    return ''
+  }
+  if (key === 'settled') {
+    if (seconds <= 60) return '秒结'
+    return ''
+  }
+  return ''
+}
+
 /** 费率百分比展示：8 → "8%"，8.5 → "8.5%"；0 / 非法 → 空串。 */
 export function formatFeeRate(ratePercent) {
   const rate = Number(ratePercent)

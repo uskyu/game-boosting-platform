@@ -39,6 +39,47 @@ RULE_LABELS: dict[str, str] = {
     "after_sale": "售后发起偏多",
 }
 
+# 状态枚举 → 中文名。反查结果直接给中文，禁止把 CLAIMED/SETTLED 这类
+# 枚举值甩给管理员看（老板 2026-12-12：看不懂）。
+ORDER_STATUS_LABELS: dict[str, str] = {
+    "PENDING": "待接单",
+    "LOCKED": "进行中",
+    "DELIVERED": "待确认",
+    "COMPLETED": "已完成",
+    "DISPUTED": "争议中",
+    "CANCELLED": "已取消",
+}
+
+CLAIM_STATUS_LABELS: dict[str, str] = {
+    "CLAIMED": "进行中",
+    "DELIVERED": "已交付待审核",
+    "SETTLED": "已结算",
+    "CANCELLED": "已撤销",
+}
+
+
+class TimelineStep(BaseModel):
+    """时间轴上的一个节点。"""
+
+    key: str = Field(description="节点标识：published/claimed/delivered/approved/settled")
+    label: str = Field(description="节点中文名")
+    at: str | None = Field(default=None, description="节点时间（UTC，ISO 8601）；未到达为 null")
+    gap_seconds: int | None = Field(
+        default=None, description="距上一个已到达节点的秒数；首节点或未到达为 null"
+    )
+    anomalous: bool = Field(
+        default=False, description="该节点时间早于上一节点（数据异常，如人工修单）"
+    )
+
+
+class OrderTimeline(BaseModel):
+    """订单/名额的全流程时间轴与各段耗时。"""
+
+    steps: list[TimelineStep] = Field(description="按时间顺序的节点")
+    total_seconds: int | None = Field(
+        default=None, description="从发布到最远已到达节点的总秒数"
+    )
+
 
 class RiskBoosterItem(BaseModel):
     """嫌疑打手一行。"""
@@ -80,12 +121,17 @@ class RiskEvidenceItem(BaseModel):
     game_name: str | None = None
     price: str
     claim_status: str
+    claim_status_label: str = ""
     order_status: str
+    order_status_label: str = ""
     claimed_at: str | None = None
     delivered_at: str | None = None
+    approved_at: str | None = None
+    settled_at: str | None = None
     claim_to_deliver_seconds: int | None = Field(
         default=None, description="接单到交付的秒数；未交付为 null"
     )
+    timeline: OrderTimeline
 
 
 class RiskEvidenceResponse(BaseModel):
@@ -104,7 +150,12 @@ class OrderLookupOrderInfo(BaseModel):
     game_name: str | None = None
     price: str
     status: str
+    status_label: str = Field(description="订单状态中文名")
     created_at: str | None = None
+    publisher_name: str | None = Field(default=None, description="发单人用户名")
+    publisher_id: int | None = Field(default=None, description="发单人用户ID")
+    max_claims: int = Field(default=1, description="名额上限")
+    claimed_count: int = Field(default=0, description="已接名额数")
 
 
 class OrderLookupClaim(BaseModel):
@@ -113,14 +164,21 @@ class OrderLookupClaim(BaseModel):
     booster_id: int
     booster_name: str
     claim_status: str = Field(description="名额状态：CLAIMED/DELIVERED/SETTLED/CANCELLED")
+    claim_status_label: str = Field(description="名额状态中文名")
     claimed_at: str | None = None
     delivered_at: str | None = None
+    approved_at: str | None = None
+    settled_at: str | None = None
     claim_to_deliver_seconds: int | None = Field(
         default=None, description="接单到交付秒数；未交付为 null"
     )
+    timeline: OrderTimeline = Field(description="发布→接单→交付→审核→结算 各段耗时")
     approved_deduction: str | None = Field(default=None, description="审核时扣除的炸单赔偿")
     delivery_rejection_reason: str | None = Field(
         default=None, description="交付被驳回的原因（最近一次）"
+    )
+    delivery_rejected_at: str | None = Field(
+        default=None, description="交付被驳回的时间（最近一次）"
     )
     penalty_on_this_order: str = Field(
         default="0.00", description="本单实际扣划的打手款项合计"
@@ -249,10 +307,19 @@ async def risk_booster_evidence(
     """返回该打手窗口内的名额明细（含接单→交付耗时），供管理员核对。"""
     service = get_booster_risk_service(db)
     payload = await service.booster_evidence(booster_id, days=days)
+    items = []
+    for item in payload["items"]:
+        item["claim_status_label"] = CLAIM_STATUS_LABELS.get(
+            item["claim_status"], item["claim_status"]
+        )
+        item["order_status_label"] = ORDER_STATUS_LABELS.get(
+            item["order_status"], item["order_status"]
+        )
+        items.append(RiskEvidenceItem(**item))
     return RiskEvidenceResponse(
         booster_id=payload["booster_id"],
         days=payload["days"],
-        items=[RiskEvidenceItem(**item) for item in payload["items"]],
+        items=items,
     )
 
 
@@ -286,12 +353,19 @@ async def lookup_order_booster(
     claims = [
         OrderLookupClaim(
             **item,
+            claim_status_label=CLAIM_STATUS_LABELS.get(
+                item.get("claim_status", ""), item.get("claim_status", "")
+            ),
             hit_rule_labels=[RULE_LABELS.get(k, k) for k in item.get("hit_rules", [])],
         )
         for item in payload["claims"]
     ]
+    order_info = payload["order"]
+    order_info["status_label"] = ORDER_STATUS_LABELS.get(
+        order_info.get("status", ""), order_info.get("status", "")
+    )
     return OrderLookupResponse(
-        order=OrderLookupOrderInfo(**payload["order"]),
+        order=OrderLookupOrderInfo(**order_info),
         has_claim=payload["has_claim"],
         claims=claims,
         profile_days=payload["profile_days"],
@@ -301,6 +375,20 @@ async def lookup_order_booster(
 # =============================================================================
 # 打手反查：输入打手 ID / 昵称 → 他的风险画像 + 接单列表
 # =============================================================================
+
+
+class BoosterLookupClaimItem(BaseModel):
+    """打手反查里的单条接单记录（含全流程时间轴）。"""
+
+    order_id: int
+    title: str | None = None
+    game_name: str | None = None
+    price: str = "0.00"
+    order_status: str = ""
+    order_status_label: str = ""
+    claim_status: str = ""
+    claim_status_label: str = ""
+    timeline: OrderTimeline
 
 
 class BoosterLookupResponse(BaseModel):
@@ -325,7 +413,7 @@ class BoosterLookupResponse(BaseModel):
     claims_total: int = 0
     claims_page: int = 1
     claims_page_size: int = 20
-    claims: list[dict] = Field(default_factory=list)
+    claims: list[BoosterLookupClaimItem] = Field(default_factory=list)
 
 
 @router.get(
@@ -348,23 +436,21 @@ async def lookup_booster(
     ] = None,
     q: Annotated[
         str | None,
-        Query(max_length=100, description="搜索订单号、标题、游戏或需求内容"),
+        Query(max_length=100, description="搜索订单号、标题或游戏"),
     ] = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
 ) -> BoosterLookupResponse:
-    """按打手 ID 反查：风险画像 + 接单列表。
+    """按打手 ID 反查：风险画像 + 接单列表（每条带全流程时间轴）。
 
     画像与嫌疑列表共用同一个聚合 service，避免两处数字对不上；
-    接单列表复用 list_my_claims（管理端查看某用户接单记录的既有实现）。
+    接单列表**不按窗口过滤**（要看全历史），画像按窗口。
     """
-    from app.models.user import UserRole
     from app.models.order import ClaimLifecycleStatus
-    from app.services.order_service import get_order_service
 
     target = (
         await db.execute(
-            select(User).where(User.id == booster_id)
+            select(User.username).where(User.id == booster_id)
         )
     ).scalar_one_or_none()
     if target is None:
@@ -383,24 +469,37 @@ async def lookup_booster(
     )
     profile = next((r for r in all_rows if r.booster_id == booster_id), None)
 
-    # 2. 接单列表：复用既有实现，状态筛选值非法时忽略而不是 500
+    # 2. 接单列表：带时间轴，状态筛选值非法时忽略而不是 500
     claim_status = None
     if status_filter:
         try:
             claim_status = ClaimLifecycleStatus(status_filter)
         except ValueError:
             claim_status = None
-    items, total = await get_order_service(db).list_my_claims(
+    raw_claims, total = await risk_service.booster_claims_with_timeline(
         booster_id,
-        status_filter=claim_status,
+        status=claim_status,
+        keyword=q,
         page=page,
         page_size=page_size,
-        q=q,
     )
+
+    claims = [
+        BoosterLookupClaimItem(
+            **item,
+            order_status_label=ORDER_STATUS_LABELS.get(
+                item["order_status"], item["order_status"]
+            ),
+            claim_status_label=CLAIM_STATUS_LABELS.get(
+                item["claim_status"], item["claim_status"]
+            ),
+        )
+        for item in raw_claims
+    ]
 
     return BoosterLookupResponse(
         booster_id=booster_id,
-        username=target.username,
+        username=target,
         deposit_balance=str(profile.deposit_balance) if profile else "0.00",
         credit_score=profile.credit_score if profile else None,
         profile_days=days,
@@ -418,5 +517,5 @@ async def lookup_booster(
         claims_total=total,
         claims_page=page,
         claims_page_size=page_size,
-        claims=items,
+        claims=claims,
     )
