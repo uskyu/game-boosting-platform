@@ -10,14 +10,15 @@ main:
         - name: net-test
           image: python:3.12-slim
           script: |
-            docker run -d --name m -p 3306:3306 -e MYSQL_ROOT_PASSWORD=r -e MYSQL_DATABASE=d mysql:8.0
-            for i in $(seq 1 60); do docker exec m mysqladmin ping -h127.0.0.1 -uroot -pr --silent && break; sleep 2; done
-            echo "=== containers ==="
-            docker ps --format '{{.Names}} {{.Ports}} {{.Status}}'
-            echo "=== api container ip ==="
-            docker inspect -f '{{.NetworkSettings.IPAddress}}' m
-            echo "=== from stage: 127.0.0.1 ==="
+            docker run -d --name mysqltest -p 3306:3306 -e MYSQL_ROOT_PASSWORD=rootpw -e MYSQL_DATABASE=game_boosting mysql:8.0
+            for i in $(seq 1 90); do docker exec mysqltest mysqladmin ping -h127.0.0.1 -uroot -prootpw --silent && break; sleep 2; done
+            echo "=== ports ==="
+            docker ps --format '{{.Names}} | {{.Ports}} | {{.Status}}'
+            echo "=== loopback 127.0.0.1 ==="
             python -c "import socket;s=socket.socket();s.settimeout(3);print('OK' if s.connect_ex(('127.0.0.1',3306))==0 else 'FAIL')"
-            echo "=== from stage: container ip ==="
-            IP=$(docker inspect -f '{{.NetworkSettings.IPAddress}}' m)
-            python -c "import socket,sys;s=socket.socket();s.settimeout(3);print('OK' if s.connect_ex(('$IP',3306))==0 else 'FAIL')"
+            echo "=== host.docker.internal ==="
+            python -c "import socket;s=socket.socket();s.settimeout(3);print('OK' if s.connect_ex(('host.docker.internal',3306))==0 else 'FAIL')" || true
+            echo "=== bridge gateway ==="
+            GW=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')
+            echo "gateway=$GW"
+            python -c "import socket;s=socket.socket();s.settimeout(3);print('OK' if s.connect_ex(('$GW',3306))==0 else 'FAIL')" || true
