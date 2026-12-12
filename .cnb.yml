@@ -1,8 +1,11 @@
 main:
   push:
-    - name: diag-services
+    - name: diag-runner
+      runner:
+        tags: cnb:arch:amd64
+        cpus: 4
       services:
         - docker
       stages:
         - name: hello
-          script: echo "WITH_SERVICES at $(date -u +%FT%TZ)" && docker version --format '{{.Server.Version}}'
+          script: echo "WITH_RUNNER at $(date -u +%FT%TZ)" && uname -m
