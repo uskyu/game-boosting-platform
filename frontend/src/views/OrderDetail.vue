@@ -1104,10 +1104,16 @@ async function submitDispute() {
   if (actionLoading.value) {
     return
   }
+  // 争议原因已改为必填（后端 reason 为必带 query 参数）：按钮禁用只是体验，
+  // 这里再挡一次空白输入，避免直接打出 422。
+  if (!disputeForm.value.reason.trim()) {
+    errorMessage.value = '请填写争议原因'
+    return
+  }
   actionLoading.value = true
   errorMessage.value = ''
   successMessage.value = ''
-  const result = await ordersStore.disputeOrder(order.value.id, disputeForm.value.reason)
+  const result = await ordersStore.disputeOrder(order.value.id, disputeForm.value.reason.trim())
   if (result.success) {
     showDisputeModal.value = false
     successMessage.value = '已申请平台介入，平台会尽快处理'
@@ -1827,6 +1833,12 @@ onUnmounted(() => {
             <p class="info-tile__label">炸单赔偿金</p>
             <p class="info-tile__value tabular-nums text-warning">{{ formatPrice(order.compensation_amount) }}</p>
           </div>
+          <!-- 老板 2026-12-11：发单人设了最低保证金要求时明示门槛，
+               不达标的打手在详情页就知道接不了（按钮已由 accept_blocked 禁用）。 -->
+          <div v-if="Number(order.min_deposit_required || 0) > 0" class="od-key__item">
+            <p class="info-tile__label">保证金要求</p>
+            <p class="info-tile__value tabular-nums text-warning">需 ≥ {{ formatPrice(order.min_deposit_required) }}</p>
+          </div>
           <!-- 到账时效：发布时没填也照样展示默认 3 天（不能 v-if 隐藏，
                否则用户看到的是"这个订单没有到账时间"——老板 2026-10-18 反馈）。 -->
           <div class="od-key__item">
@@ -1885,7 +1897,7 @@ onUnmounted(() => {
             <div class="info-tile__value rich-note break-words" v-html="order.notes"></div>
           </div>
           <div v-if="order.user?.username" class="info-tile min-w-0">
-            <p class="info-tile__label">用户</p>
+            <p class="info-tile__label">发单人</p>
             <p class="info-tile__value break-words">{{ order.user.username }}</p>
           </div>
           <div v-if="order.booster" class="info-tile min-w-0">
@@ -1896,6 +1908,12 @@ onUnmounted(() => {
                 class="text-primary underline-offset-4 hover:underline"
               >{{ order.booster.username }}</router-link>
               <BoosterTagBadge v-if="order.booster_tag" :tag="order.booster_tag" />
+              <!-- 打手当前保证金余额：仅订单详情接口返回该字段（列表/大厅为 null=未提供），
+                   null 时不渲染，避免把"未提供"误显示成 ¥0。 -->
+              <span
+                v-if="order.booster_deposit_balance != null"
+                class="tag !bg-warning-soft !text-warning tabular-nums font-semibold"
+              >保证金：{{ formatPrice(order.booster_deposit_balance) }}</span>
               <!-- 快捷拉黑从「我的派单」列表移到订单概要的打手行：发单人在这里就能操作 -->
               <button
                 v-if="canBlacklistOrderBooster"
@@ -2668,7 +2686,7 @@ onUnmounted(() => {
             v-html="interventionNoticeHtml"
           ></div>
           <div class="mt-4">
-            <label class="label" for="dispute-reason">争议原因（可选）</label>
+            <label class="label" for="dispute-reason">争议原因</label>
             <textarea
               id="dispute-reason"
               v-model="disputeForm.reason"
@@ -2681,7 +2699,7 @@ onUnmounted(() => {
           </div>
           <div class="mt-6 flex gap-3">
             <button type="button" class="btn-secondary flex-1" :disabled="actionLoading" @click="showDisputeModal = false">取消</button>
-            <button type="button" class="btn-danger flex-1" :disabled="actionLoading" @click="submitDispute">
+            <button type="button" class="btn-danger flex-1" :disabled="actionLoading || !disputeForm.reason.trim()" @click="submitDispute">
               {{ actionLoading ? '提交中…' : '确认发起' }}
             </button>
           </div>

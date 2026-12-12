@@ -53,20 +53,15 @@ describe('发单权限 UI 契约', () => {
     compileView(permissionViewSource, 'PublishPermissionView.vue')
   })
 
-  it('registers the 发单申请 admin tab after 公告管理', () => {
-    expect(adminSource).toMatch(/'publishRequests'/)
+  it('registers the 发单申请 admin tab', () => {
     expect(adminSource).toMatch(/import AdminPublishApplications from '@\/components\/admin\/AdminPublishApplications\.vue'/)
-
-    const announcementsIndex = adminSource.indexOf("activeTab === 'announcements'")
-    const publishTabIndex = adminSource.indexOf("activeTab === 'publishRequests'")
-    expect(publishTabIndex).toBeGreaterThan(announcementsIndex)
-
-    const tabButton = adminSource.slice(publishTabIndex - 100, publishTabIndex + 120)
-    expect(tabButton).toMatch(/v-if="isAdmin"/)
-    expect(tabButton).toMatch(/发单申请/)
-
+    // 2026-12-11：导航改为左侧分组侧栏，tab 在 ADMIN_TAB_GROUPS 单源声明里，
+    // adminOnly 取代原来的 v-if="isAdmin"。
+    expect(adminSource).toContain(
+      "key: 'publishRequests', label: '发单申请', adminOnly: true"
+    )
     expect(adminSource).toMatch(/<AdminPublishApplications v-else-if="activeTab === 'publishRequests'" \/>/)
-    // 原有公告/支付记录 section 顺序不动
+    // 原有公告挂载不动
     expect(adminSource).toMatch(/<AdminAnnouncements v-else-if="activeTab === 'announcements'" \/>/)
   })
 
@@ -188,7 +183,8 @@ describe('发单权限 UI 契约', () => {
   it('gates the hall publish entry and shows apply/contact guidance', () => {
     expect(hallSource).toMatch(/const canPublish = computed\(\(\) => authStore\.canPublish\)/)
     expect(hallSource).toMatch(/const publishApplyEnabled = computed\(\(\) => siteStore\.settings\.publish_permission_apply_enabled !== false\)/)
-    expect(hallSource).toMatch(/v-if="isAuthenticated && canPublish"[\s\S]{0,200}发布订单/)
+    // 老板 2026-12-12：大厅发布按钮文案缩为「发布」（2 字，省横向空间）
+    expect(hallSource).toMatch(/v-if="isAuthenticated && canPublish"[\s\S]{0,200}>发布<\/router-link>/)
     expect(hallSource).toMatch(/v-else-if="isAuthenticated && publishApplyEnabled"[\s\S]{0,220}申请发单权限/)
     expect(hallSource).toMatch(/发单权限未开通，请联系管理员/)
     expect(hallSource).toMatch(/:to="\{ name: 'publish-permission' \}"/)

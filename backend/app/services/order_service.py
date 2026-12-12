@@ -72,6 +72,26 @@ BOOSTER_TAG_REQUIRED_DETAIL = {
     "message": "请先绑定打手标签后再接单",
 }
 
+# 订单设置了最低保证金要求、而打手保证金不足时的拒绝结构（老板 2026-12-11）。
+# 与黑名单/指定单同属「看得见但接不了」，因此同样用 403；前端按 code 识别，
+# 把大厅卡片与详情页按钮切成禁用态并显示具体差额。
+MIN_DEPOSIT_REQUIRED_CODE = "min_deposit_required"
+
+
+def min_deposit_rejection_detail(
+    required: Decimal, balance: Decimal
+) -> dict[str, str]:
+    """构造「保证金不足」的结构化拒绝详情。"""
+    return {
+        "code": MIN_DEPOSIT_REQUIRED_CODE,
+        "message": (
+            f"该订单要求保证金 ≥ ¥{required:.2f}，"
+            f"你当前保证金 ¥{balance:.2f}，暂时无法接单"
+        ),
+        "required": f"{required:.2f}",
+        "balance": f"{balance:.2f}",
+    }
+
 
 async def attach_designated_booster_briefs(
     db: AsyncSession,
@@ -654,6 +674,8 @@ class OrderService:
             payout_delay_days=order_data.payout_delay_days,
             payout_delay_hours=order_data.payout_delay_hours,
             require_delivery_image=bool(order_data.require_delivery_image),
+            # 最低保证金要求：与炸单赔偿金无关的独立硬门槛，NULL=不限制。
+            min_deposit_required=order_data.min_deposit_required,
             # 新订单在服务端按后台逐单服务费开关解析费率并烙盘；
             # 总开关关闭时一律按全局费率（任何发布者身份都一样）。
             service_fee_rate=await self._resolve_order_service_fee(
@@ -1522,6 +1544,42 @@ class OrderService:
             return 0, False
         return int(tier.wait_seconds or 0), bool(tier.exempt_compensation)
 
+    async def booster_deposit_balance(self, booster_id: int) -> Decimal:
+        """读取打手当前保证金余额（无钱包行按 0 处理，绝不为此写库）。
+
+        与 ``_deposit_gate`` 里的档位解析同源（都是 ``wallets.deposit_balance``），
+        但**不看保证金总开关**：最低保证金要求是发单人自己设的硬门槛，即使
+        后台保证金玩法关着也必须能拦人，否则该要求形同虚设。
+        """
+        result = await self._db.execute(
+            select(Wallet.deposit_balance).where(Wallet.user_id == booster_id)
+        )
+        balance = result.scalar_one_or_none()
+        return _to_decimal(balance) if balance is not None else _ZERO
+
+    def check_min_deposit(
+        self,
+        order: Any,
+        balance: Decimal,
+    ) -> None:
+        """校验订单的最低保证金要求；不满足时抛 403 结构化详情。
+
+        纯读判定、无副作用，预检与持锁复核共用（与 ``_accept_blocked_reason``
+        同一思路），保证两条路径文案与结论完全一致。
+        """
+        required = getattr(order, "min_deposit_required", None)
+        if required is None:
+            return
+        required_decimal = _to_decimal(required)
+        if required_decimal <= _ZERO:
+            return
+        if _to_decimal(balance) >= required_decimal:
+            return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=min_deposit_rejection_detail(required_decimal, _to_decimal(balance)),
+        )
+
     async def _daily_accept_gate(
         self, booster_id: int, *, deposit_on: bool | None = None
     ) -> None:
@@ -1750,6 +1808,8 @@ class OrderService:
                     Order.is_archived,
                     Order.designated_booster_id,
                     Order.created_at,
+                    # 最低保证金要求随预检一次取回：不额外往返即可快速失败。
+                    Order.min_deposit_required,
                     # 发单人黑名单判断折进同一条预检查询：不增加额外往返，
                     # 命中时在每日/保证金闸门之前快速失败。
                     exists(
@@ -1804,6 +1864,12 @@ class OrderService:
         # 执行可进一步缩短锁持有时间。
         deposit_on = await deposit_service.is_deposit_enabled(self._db)
         await self._daily_accept_gate(booster.id, deposit_on=deposit_on)
+
+        # 最低保证金硬门槛：发单人自己设的要求，与保证金玩法总开关无关。
+        # 放在等待闸门之前 fail-fast——不满足门槛的人等再久也接不了，没必要
+        # 让他先看到「还需等待 N 秒」再去撞 403。余额只查一次，持锁后复核。
+        booster_deposit = await self.booster_deposit_balance(booster.id)
+        self.check_min_deposit(preflight, booster_deposit)
 
         # 保证金接单闸门：订单发布后需等待 N 秒（按打手保证金档位减免秒数）。
         # 保证金模式未开启时不施加任何等待，保持原有体验。
@@ -1880,6 +1946,12 @@ class OrderService:
             raise HTTPException(
                 status_code=self._accept_rejection_status(reason), detail=reason
             )
+
+        # 持锁后复核最低保证金门槛：预检到拿锁之间打手可能刚提现，
+        # 必须用锁定读到的订单列 + 重新读取的钱包余额再判一次。
+        if order.min_deposit_required is not None:
+            booster_deposit = await self.booster_deposit_balance(booster.id)
+            self.check_min_deposit(order, booster_deposit)
 
         self._db.add(
             OrderClaim(
@@ -4419,7 +4491,11 @@ class OrderService:
         Args:
             order_id: Order ID to dispute.
             user: User raising the dispute.
-            reason: Optional dispute reason.
+            reason: Dispute reason. Required since 2026-12-11 (boss: frivolous
+                interventions cost the requester a 10-yuan service fee, so the
+                reason must be substantive); the endpoint already enforces the
+                query param, this is the defence-in-depth check for other
+                callers (admin intervention paths, scripts).
 
         Returns:
             Updated Order instance.
@@ -4427,6 +4503,14 @@ class OrderService:
         Raises:
             HTTPException: If order cannot be disputed.
         """
+        # 服务层再拦一次纯空白：接口层的 min_length=1 放得过 "   "，而空白
+        # 理由等于没填，与老板「必填」的要求不符。
+        reason = (reason or "").strip()
+        if not reason:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="请填写争议原因",
+            )
         # Serialize dispute against create_cancel_request using the same parent
         # order lock. If cancellation wins first, its pending row is visible here;
         # if dispute wins first, the later cancellation request sees DISPUTED.

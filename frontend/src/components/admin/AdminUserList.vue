@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, reactive, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useAdminUsersStore } from '@/stores/adminUsers'
 import { useSiteStore } from '@/stores/site'
@@ -9,6 +9,7 @@ import { formatDateTime, formatPrice } from '@/utils/display'
 import { getClaimStatusMeta } from '@/utils/order'
 
 const router = useRouter()
+const route = useRoute()
 const auth = useAuthStore()
 const store = useAdminUsersStore()
 const siteStore = useSiteStore()
@@ -492,6 +493,10 @@ function goOrder(orderId) {
 }
 
 onMounted(async () => {
+  // 从「嫌疑打手」页跳过来时带 ?query=用户名 预填搜索，省得管理员再手输一遍。
+  // 只在挂载时读一次：之后用户在搜索框里的输入不能被地址栏旧值覆盖。
+  const preset = String(route.query.query || '').trim()
+  if (preset) filters.query = preset
   // 进入管理页强制刷新站点设置：顶部横幅要反映最新的全站发单管控状态
   await Promise.all([load(), siteStore.fetchSettings(true)])
 })

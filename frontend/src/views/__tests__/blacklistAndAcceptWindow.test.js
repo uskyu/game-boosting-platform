@@ -115,9 +115,21 @@ describe('大厅卡片：拉黑徽标与等待加载中', () => {
   })
 
   it('keeps blocked orders clickable but shows the 发单人已限制 badge', () => {
-    expect(hallSource).toMatch(/order\.accept_blocked[^>]*>发单人已限制</)
+    // 2026-12-11：accept_blocked 增加第二个来源（最低保证金不达标），
+    // 徽标改为按原因分流，拉黑仍必须是「发单人已限制」。
+    expect(hallSource).toMatch(/order\.accept_blocked[^>]*>\{\{ getAcceptBlockedBadge\(order\) \}\}</)
+    const badgeFn = slice(hallSource, 'function getAcceptBlockedBadge(', 'function getAcceptWaitLabel(')
+    expect(badgeFn).toMatch(/保证金/)
+    expect(badgeFn).toMatch(/return '发单人已限制'/)
     // 卡片整体 onClick 仍在：被拉黑用户依然可以点进详情
     expect(hallSource).toMatch(/@click="goToOrder\(order\.id\)"/)
+  })
+
+  it('shows the min-deposit chip when the publisher set a requirement', () => {
+    const chipsFn = slice(hallSource, 'function getMetaChips(', 'function getMetaChipClass(')
+    expect(chipsFn).toMatch(/min_deposit_required/)
+    expect(chipsFn).toMatch(/需有/)
+    expect(chipsFn).toMatch(/保证金/)
   })
 
   it('renders 等待时间加载中 for pending and keeps the countdown for remaining > 0', () => {

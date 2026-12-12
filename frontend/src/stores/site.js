@@ -11,6 +11,10 @@ export const useSiteStore = defineStore('site', () => {
     site_description: '',
     site_logo_url: null,
     favicon_url: null,
+    // 客服 / 社群二维码（后台「站点管理」上传，个人中心「我的服务」展示）：
+    // null 表示未配置，前台渲染「二维码未配置」空状态。
+    customer_service_qr_url: null,
+    community_qr_url: null,
     registration_captcha_enabled: true,
     accept_captcha_enabled: false,
     // 注册权限默认值（与后端 SiteSettingResponse 一致）：生产站默认可发单，
@@ -78,5 +82,32 @@ export const useSiteStore = defineStore('site', () => {
   }
   async function uploadLogo(file) { const form = new FormData(); form.append('logo', file); try { const r = await api.put('/admin/site/logo', form, { headers: { 'Content-Type': 'multipart/form-data' } }); settings.value = { ...settings.value, ...r.data }; return { success: true, data: settings.value } } catch (e) { return { success: false, error: e.message || '上传失败' } } }
   async function removeLogo() { try { await api.delete('/admin/site/logo'); settings.value = { ...settings.value, site_logo_url: null, favicon_url: null }; return { success: true } } catch (e) { return { success: false, error: e.message || '删除失败' } } }
-  return { settings, loading, fetchSettings, updateSettings, uploadLogo, removeLogo }
+  // 客服 / 社群二维码：kind 只接受 'customer-service' | 'community'，
+  // 映射到 /admin/site/<kind>-qr 的 PUT/DELETE；上传响应是整个站点设置，
+  // 直接合并回 settings（与 uploadLogo 一致）。
+  const QR_KINDS = {
+    'customer-service': { url: '/admin/site/customer-service-qr', field: 'customer_service_qr_url' },
+    community: { url: '/admin/site/community-qr', field: 'community_qr_url' },
+  }
+  async function uploadQr(kind, file) {
+    const target = QR_KINDS[kind]
+    if (!target || !file) return { success: false, error: '无效的二维码类型' }
+    const form = new FormData()
+    form.append('qr', file)
+    try {
+      const r = await api.put(target.url, form, { headers: { 'Content-Type': 'multipart/form-data' } })
+      settings.value = { ...settings.value, ...r.data }
+      return { success: true, data: settings.value }
+    } catch (e) { return { success: false, error: e.message || '上传失败' } }
+  }
+  async function removeQr(kind) {
+    const target = QR_KINDS[kind]
+    if (!target) return { success: false, error: '无效的二维码类型' }
+    try {
+      const r = await api.delete(target.url)
+      settings.value = { ...settings.value, ...(r.data || {}), [target.field]: null }
+      return { success: true }
+    } catch (e) { return { success: false, error: e.message || '删除失败' } }
+  }
+  return { settings, loading, fetchSettings, updateSettings, uploadLogo, removeLogo, uploadQr, removeQr }
 })

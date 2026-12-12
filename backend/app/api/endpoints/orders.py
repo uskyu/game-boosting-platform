@@ -229,6 +229,9 @@ async def _apply_accept_window(
     # 缓存复用），详情等其它路径回退 deposit_service 原实现，二者同口径。
     order_service = get_order_service(db)
     deposit_enabled, wait_seconds = await order_service.accept_window_wait(viewer)
+    # 查看者当前保证金余额：整页只查一次，供「最低保证金要求」判定复用，
+    # 绝不逐单查钱包（大厅一页 100 张卡就是 100 次往返）。
+    viewer_deposit = await order_service.booster_deposit_balance(viewer.id)
     now = datetime.now(timezone.utc)
     orders_by_id = {order.id: order for order in orders}
     for response in responses:
@@ -268,6 +271,20 @@ async def _apply_accept_window(
             response.accept_wait_seconds = None
             response.accept_available_at = None
             continue
+
+        # 发单人设的最低保证金要求：不满足时同样「看得见但接不了」，
+        # 复用 accept_blocked 通道让前端统一禁用按钮并显示原因。
+        min_required = getattr(order, "min_deposit_required", None)
+        if min_required is not None and Decimal(str(min_required)) > 0:
+            if viewer_deposit < Decimal(str(min_required)):
+                response.accept_blocked = True
+                response.accept_blocked_reason = (
+                    f"该订单要求保证金 ≥ ¥{Decimal(str(min_required)):.2f}，"
+                    f"你当前保证金 ¥{viewer_deposit:.2f}"
+                )
+                response.accept_wait_seconds = None
+                response.accept_available_at = None
+                continue
 
         response.accept_blocked = False
         response.accept_blocked_reason = None
@@ -402,6 +419,12 @@ async def _enrich_order_response(db, response: OrderResponse, order, viewer: Use
     after_sale_ids = await order_service.pending_after_sale_order_ids([order.id])
     response.after_sale_pending = order.id in after_sale_ids
     await _apply_accept_window(db, [response], [order], viewer)
+    # 详情页打手区块要显示「保证金：¥500」（老板 2026-12-11）。只在这一条
+    # 单查路径回填；列表批量路径保持 None，避免每页几十次钱包查询。
+    if order.booster_id is not None:
+        response.booster_deposit_balance = await order_service.booster_deposit_balance(
+            order.booster_id
+        )
     await attach_designated_booster_briefs(db, [response])
     # 接单打手标签（当前接单人 + 查看者自己的 my_claim）一次查询回填。
     await attach_booster_tag_briefs(db, [response])
@@ -921,7 +944,16 @@ async def get_accept_captcha(
     # 保证金接单闸门同样约束验证码签发：否则脚本可以在闸门前 3～5 秒
     # 预取并提前解好验证码，闸门一开立即提交；正常页面要等闸门开放后才能
     # 打开验证码弹窗，天然吃亏。这里与 accept_order 使用同一套档位/时间口径。
-    deposit_on, wait_seconds = await get_order_service(db).accept_window_wait(current_user)
+    #
+    # 最低保证金硬门槛也在这里拦一道：验证码是接单的前置步骤，若等到
+    # accept_order 才 403，用户会先解完一次验证码再被告知没资格。检测口径与
+    # accept_order.check_min_deposit 完全一致（同一 service 方法）。
+    _order_service = get_order_service(db)
+    if order.min_deposit_required is not None:
+        booster_balance = await _order_service.booster_deposit_balance(current_user.id)
+        _order_service.check_min_deposit(order, booster_balance)
+
+    deposit_on, wait_seconds = await _order_service.accept_window_wait(current_user)
     if deposit_on and wait_seconds > 0:
         published_at = order.created_at
         if published_at.tzinfo is None:
@@ -1849,9 +1881,13 @@ async def dispute_order(
     current_user: CurrentUser,
     db: DatabaseSession,
     reason: Annotated[
-        str | None,
-        Query(description="争议原因", max_length=500),
-    ] = None,
+        str,
+        Query(
+            description="争议原因（必填，老板 2026-12-11 要求：非纠纷问题申请客服介入会扣 10 元服务费，必须让申请人写清理由）",
+            min_length=1,
+            max_length=500,
+        ),
+    ],
 ) -> OrderResponse:
     """
     Raise a dispute on an order.

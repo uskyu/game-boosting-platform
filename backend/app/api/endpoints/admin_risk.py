@@ -1,0 +1,201 @@
+"""后台「嫌疑打手」接口（老板 2026-12-11 需求）。
+
+只读聚合：把库里既有的接单/撤销/赔付/售后/交付节奏数据汇总成嫌疑列表，
+让老板不再需要把订单号发给管理员人工排查。
+
+边界（重要）：
+- 不提供「一键封号」：处置仍走既有 ``PUT /admin/users/{id}/restriction``
+  的 ``can_accept``，让管理员在用户详情里确认后操作。
+- 不自动拦截：本接口只读，任何写操作都不在这里发生。
+"""
+
+from decimal import Decimal
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, Field
+
+from app.api.deps import DatabaseSession, get_current_admin
+from app.models.user import User
+from app.services.booster_risk_service import (
+    DEFAULT_AFTER_SALE_COUNT_THRESHOLD,
+    DEFAULT_CANCEL_MIN_SAMPLES,
+    DEFAULT_CANCEL_RATE_THRESHOLD,
+    DEFAULT_FAST_DELIVERY_COUNT_THRESHOLD,
+    DEFAULT_PENALTY_COUNT_THRESHOLD,
+    SUSPICIOUS_FAST_DELIVERY_SECONDS,
+    RiskThresholds,
+    get_booster_risk_service,
+)
+
+router = APIRouter(prefix="/admin/risk", tags=["admin-risk"])
+
+# 规则标识 → 中文名，前端据此渲染命中标签。
+RULE_LABELS: dict[str, str] = {
+    "high_cancel_rate": "撤销率偏高",
+    "fast_delivery": "接单后极快交付",
+    "penalty_deducted": "被扣赔付/售后款",
+    "after_sale": "售后发起偏多",
+}
+
+
+class RiskBoosterItem(BaseModel):
+    """嫌疑打手一行。"""
+
+    booster_id: int = Field(description="打手用户ID")
+    username: str = Field(description="打手用户名")
+    deposit_balance: Decimal = Field(description="当前保证金余额")
+    credit_score: int | None = Field(default=None, description="信用分（可能未结算过，为 null）")
+    total_claims: int = Field(default=0, description="窗口内接单名额数")
+    cancelled_claims: int = Field(default=0, description="窗口内被撤销的名额数")
+    cancel_rate: float = Field(default=0.0, description="撤销率（0-1）")
+    penalty_count: int = Field(default=0, description="窗口内被扣赔付/售后款次数")
+    penalty_amount: Decimal = Field(default=Decimal("0.00"), description="窗口内被扣款合计（元）")
+    after_sale_count: int = Field(default=0, description="窗口内被发起售后次数")
+    fast_delivery_count: int = Field(default=0, description="窗口内极快交付次数")
+    hit_rules: list[str] = Field(default_factory=list, description="命中的规则 key")
+    hit_rule_labels: list[str] = Field(default_factory=list, description="命中规则的中文名")
+    evidence: dict[str, list[int]] = Field(
+        default_factory=dict, description="规则 key → 相关订单号（最多 10 条）"
+    )
+
+
+class RiskBoosterListResponse(BaseModel):
+    """嫌疑打手列表响应。"""
+
+    days: int = Field(description="统计窗口天数")
+    scanned_boosters: int = Field(description="窗口内有接单记录的打手数（分母）")
+    total: int = Field(description="返回条数")
+    items: list[RiskBoosterItem] = Field(description="嫌疑打手（按命中规则数、扣款金额降序）")
+    rule_labels: dict[str, str] = Field(description="规则 key 到中文名的映射")
+    fast_delivery_seconds: int = Field(description="「极快交付」判定阈值（秒）")
+    thresholds: dict[str, float] = Field(description="本次扫描使用的阈值")
+
+
+class RiskEvidenceItem(BaseModel):
+    """一个名额的明细行。"""
+
+    order_id: int
+    game_name: str | None = None
+    price: str
+    claim_status: str
+    order_status: str
+    claimed_at: str | None = None
+    delivered_at: str | None = None
+    claim_to_deliver_seconds: int | None = Field(
+        default=None, description="接单到交付的秒数；未交付为 null"
+    )
+
+
+class RiskEvidenceResponse(BaseModel):
+    """证据下钻响应。"""
+
+    booster_id: int
+    days: int
+    items: list[RiskEvidenceItem]
+
+
+@router.get(
+    "/boosters",
+    response_model=RiskBoosterListResponse,
+    summary="嫌疑打手列表",
+)
+async def list_risk_boosters(
+    db: DatabaseSession,
+    current_admin: Annotated[User, Depends(get_current_admin)],
+    days: int = Query(30, ge=1, le=180, description="统计窗口天数"),
+    only_hits: bool = Query(True, description="只看命中规则的；false 返回窗口内全部有接单记录的打手"),
+    limit: int = Query(100, ge=1, le=500),
+    cancel_rate: float = Query(
+        DEFAULT_CANCEL_RATE_THRESHOLD, ge=0, le=1, description="撤销率阈值"
+    ),
+    cancel_min_samples: int = Query(
+        DEFAULT_CANCEL_MIN_SAMPLES, ge=1, le=100, description="撤销率规则的最小样本数"
+    ),
+    penalty_count: int = Query(
+        DEFAULT_PENALTY_COUNT_THRESHOLD, ge=1, le=100, description="扣款次数阈值"
+    ),
+    after_sale_count: int = Query(
+        DEFAULT_AFTER_SALE_COUNT_THRESHOLD, ge=1, le=100, description="售后次数阈值"
+    ),
+    fast_delivery_count: int = Query(
+        DEFAULT_FAST_DELIVERY_COUNT_THRESHOLD, ge=1, le=100, description="极快交付次数阈值"
+    ),
+) -> RiskBoosterListResponse:
+    """按窗口聚合出疑似问题打手。
+
+    规则分开列、不合成总分：接单后极快交付（疑似假交付）与撤销/扣款密集
+    （履约质量差）是两类不同问题，合成单一分数会互相稀释，管理员也无法
+    判断重点。每一项都带证据订单号，可直接点进去看。
+    """
+    thresholds = RiskThresholds(
+        cancel_rate=cancel_rate,
+        cancel_min_samples=cancel_min_samples,
+        penalty_count=penalty_count,
+        after_sale_count=after_sale_count,
+        fast_delivery_count=fast_delivery_count,
+    )
+    service = get_booster_risk_service(db)
+    # 分母：窗口内有接单记录的打手数，让管理员知道「命中几条 / 总共几个」。
+    scanned = await service.scan(
+        days=days, thresholds=thresholds, only_hits=False, limit=10_000
+    )
+    rows = await service.scan(
+        days=days, thresholds=thresholds, only_hits=only_hits, limit=limit
+    )
+
+    items = [
+        RiskBoosterItem(
+            booster_id=row.booster_id,
+            username=row.username,
+            deposit_balance=row.deposit_balance,
+            credit_score=row.credit_score,
+            total_claims=row.total_claims,
+            cancelled_claims=row.cancelled_claims,
+            cancel_rate=row.cancel_rate,
+            penalty_count=row.penalty_count,
+            penalty_amount=row.penalty_amount,
+            after_sale_count=row.after_sale_count,
+            fast_delivery_count=row.fast_delivery_count,
+            hit_rules=row.hit_rules,
+            hit_rule_labels=[RULE_LABELS.get(key, key) for key in row.hit_rules],
+            evidence=row.evidence,
+        )
+        for row in rows
+    ]
+    return RiskBoosterListResponse(
+        days=days,
+        scanned_boosters=len(scanned),
+        total=len(items),
+        items=items,
+        rule_labels=RULE_LABELS,
+        fast_delivery_seconds=SUSPICIOUS_FAST_DELIVERY_SECONDS,
+        thresholds={
+            "cancel_rate": cancel_rate,
+            "cancel_min_samples": float(cancel_min_samples),
+            "penalty_count": float(penalty_count),
+            "after_sale_count": float(after_sale_count),
+            "fast_delivery_count": float(fast_delivery_count),
+        },
+    )
+
+
+@router.get(
+    "/boosters/{booster_id}/evidence",
+    response_model=RiskEvidenceResponse,
+    summary="嫌疑打手订单明细（证据下钻）",
+)
+async def risk_booster_evidence(
+    booster_id: int,
+    db: DatabaseSession,
+    current_admin: Annotated[User, Depends(get_current_admin)],
+    days: int = Query(30, ge=1, le=180),
+) -> RiskEvidenceResponse:
+    """返回该打手窗口内的名额明细（含接单→交付耗时），供管理员核对。"""
+    service = get_booster_risk_service(db)
+    payload = await service.booster_evidence(booster_id, days=days)
+    return RiskEvidenceResponse(
+        booster_id=payload["booster_id"],
+        days=payload["days"],
+        items=[RiskEvidenceItem(**item) for item in payload["items"]],
+    )

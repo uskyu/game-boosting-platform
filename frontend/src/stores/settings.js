@@ -139,6 +139,19 @@ export const useSettingsStore = defineStore('settings', () => {
     }
   }
 
+  /**
+   * 只改 notification_settings 里的一个键，其余键原样保留。
+   * 后端 PUT /notifications/settings 收到 notification_settings 时整段替换，
+   * 因此必须先与当前偏好合并；preferences 还没拉到时以 {} 为基线（缺失键
+   * 一律按默认开启处理，与 SYSTEM_ANNOUNCEMENT 的约定一致）。
+   * 返回新对象，绝不就地修改现有 preferences.notification_settings。
+   */
+  async function setNotificationPreference(key, value) {
+    const current = preferences.value?.notification_settings || {}
+    const merged = { ...current, [key]: value }
+    return updatePreferences({ notification_settings: merged })
+  }
+
   function resetState() {
     preferences.value = null
     error.value = null
@@ -150,6 +163,7 @@ export const useSettingsStore = defineStore('settings', () => {
     error,
     fetchPreferences,
     updatePreferences,
+    setNotificationPreference,
     resetState,
     // 主题
     theme,

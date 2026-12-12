@@ -214,6 +214,46 @@ const unreadTotal = computed(() => Number(chatStore.unreadTotal || 0))
 const notifUnread = computed(() => Number(notificationsStore.unreadCount || 0))
 const messageBadge = computed(() => unreadTotal.value)
 const avatarText = computed(() => user.value?.username?.slice(0, 1)?.toUpperCase() || '我')
+
+// 顶栏用户菜单：把「角色徽标 / 用户名 / 设置 / 退出」四块收进一个下拉，
+// 避免右端一排独立胶囊把中间导航挤窄（老板 2026-12-11 反馈顶栏拥挤）。
+const userMenuOpen = ref(false)
+const userMenuRef = ref(null)
+
+function onUserMenuLogout() {
+  userMenuOpen.value = false
+  handleLogout()
+}
+
+// 点击菜单外部或按 Esc 关闭：不做全局 click 监听的重活，只挂在 window 捕获阶段，
+// 且菜单未展开时立即返回（绝大部分时间零开销）。
+function handleUserMenuOutside(event) {
+  if (!userMenuOpen.value) return
+  const root = userMenuRef.value
+  if (root && root.contains(event.target)) return
+  userMenuOpen.value = false
+}
+
+function handleUserMenuEscape(event) {
+  if (event.key === 'Escape' && userMenuOpen.value) {
+    userMenuOpen.value = false
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('mousedown', handleUserMenuOutside, true)
+  window.addEventListener('keydown', handleUserMenuEscape)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('mousedown', handleUserMenuOutside, true)
+  window.removeEventListener('keydown', handleUserMenuEscape)
+})
+
+// 切页面后菜单必须收起，否则菜单会跨页悬空
+watch(() => route.fullPath, () => {
+  userMenuOpen.value = false
+})
 const siteName = computed(() => siteStore.settings.site_name || '游戏服务平台')
 const siteLogo = computed(() => siteStore.settings.site_logo_url || '')
 // 页脚最底部自定义 HTML（备案号）：仅管理员可编辑，后端保存时已拦截脚本类内容
@@ -525,12 +565,14 @@ onBeforeUnmount(() => {
     <nav class="app-header">
       <!-- 桌面顶栏 -->
       <div class="shell-container hidden min-h-16 items-center justify-between gap-4 py-3 md:flex">
-        <button type="button" class="brand-lockup text-left" @click="router.push({ name: 'home' })">
+        <button type="button" class="brand-lockup shrink-0 text-left" @click="router.push({ name: 'home' })">
           <img v-if="siteLogo" :src="siteLogo" class="brand-mark !h-9 !w-9 object-cover" alt="" /><span v-else class="brand-mark !h-9 !w-9 !text-sm" aria-hidden="true">◆</span>
-          <p class="brand-lockup__title text-base text-ink-1">{{ siteName }}</p>
+          <!-- md–lg 只留 logo：品牌名在这一档会把顶栏挤到换行（820px 实测溢出），
+               lg+ 空间足够再显示完整站名。 -->
+          <p class="brand-lockup__title hidden whitespace-nowrap text-base text-ink-1 lg:block">{{ siteName }}</p>
         </button>
 
-        <div class="flex items-center justify-center gap-1">
+        <div class="flex min-w-0 items-center justify-center gap-0.5 lg:gap-1">
           <button
             v-for="item in primaryNavItems"
             :key="item.key"
@@ -544,15 +586,13 @@ onBeforeUnmount(() => {
           </button>
         </div>
 
-        <div class="flex items-center justify-end gap-2 sm:gap-3">
-          <button type="button" class="app-command hidden xl:inline-flex" @click="openSearch">
-            {{ copy.searchOrders }}
-          </button>
+        <div class="flex items-center justify-end gap-1.5">
+          <!-- 搜索：弱化为纯图标按钮，去掉占宽的「搜索需求 / 标签」文字卡片 -->
           <button
             type="button"
-            class="app-command h-11 w-11 !p-0 xl:hidden"
-            title="搜索"
-            aria-label="搜索"
+            class="app-icon-button"
+            title="搜索需求 / 标签"
+            aria-label="搜索需求 / 标签"
             @click="openSearch"
           >
             <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -563,25 +603,39 @@ onBeforeUnmount(() => {
 
           <ThemeToggle />
 
-          <template v-if="isAuthenticated">
-            <span :class="[roleMeta.badgeClass, 'hidden shrink-0 whitespace-nowrap lg:inline-flex']">{{ roleMeta.label }}</span>
-            <router-link to="/profile" class="btn-secondary !px-4 hidden lg:inline-flex">{{ user?.username || copy.profile }}</router-link>
-            <router-link to="/settings" class="btn-ghost !px-3 hidden lg:inline-flex" title="设置">
-              <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                <path fill-rule="evenodd" d="M11.49 3.17c-.38-1.56-2.6-1.56-2.98 0a1.532 1.532 0 01-2.286.948c-1.372-.836-2.942.734-2.106 2.106.54.886.061 2.042-.947 2.287-1.561.379-1.561 2.6 0 2.978a1.532 1.532 0 01.947 2.287c-.836 1.372.734 2.942 2.106 2.106a1.532 1.532 0 012.287.947c.379 1.561 2.6 1.561 2.978 0a1.533 1.533 0 012.287-.947c1.372.836 2.942-.734 2.106-2.106a1.533 1.533 0 01.947-2.287c1.561-.379 1.561-2.6 0-2.978a1.532 1.532 0 01-.947-2.287c.836-1.372-.734-2.942-2.106-2.106a1.532 1.532 0 01-2.287-.947zM10 13a3 3 0 100-6 3 3 0 000 6z" clip-rule="evenodd" />
-              </svg>
-            </router-link>
-            <button class="btn-ghost !px-4 hidden lg:inline-flex" @click="handleLogout">{{ copy.logout }}</button>
-            <!-- md–lg 折叠为头像（完整用户区在 lg+ 展开；退出/设置在“我的”页可达） -->
-            <router-link
-              to="/profile"
-              class="flex h-11 w-11 items-center justify-center rounded-full bg-primary-soft text-sm font-semibold text-primary lg:hidden"
-              :title="user?.username || copy.profile"
-              aria-label="个人中心"
+          <!-- 用户区四块（角色徽标 / 用户名 / 设置 / 退出）合并为一个菜单，
+               避免右端一排独立卡片把中间导航挤窄。 -->
+          <div v-if="isAuthenticated" ref="userMenuRef" class="relative">
+            <button
+              type="button"
+              class="user-menu__trigger"
+              :aria-expanded="userMenuOpen ? 'true' : 'false'"
+              aria-haspopup="menu"
+              @click="userMenuOpen = !userMenuOpen"
             >
-              {{ avatarText }}
-            </router-link>
-          </template>
+              <span class="user-menu__avatar">{{ avatarText }}</span>
+              <span class="hidden max-w-[9rem] truncate text-sm font-semibold text-ink-1 xl:inline">{{ user?.username || copy.profile }}</span>
+              <svg class="hidden h-4 w-4 text-ink-3 xl:block" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path :d="userMenuOpen ? 'm6 15 6-6 6 6' : 'm6 9 6 6 6-6'" />
+              </svg>
+            </button>
+
+            <div v-if="userMenuOpen" class="user-menu__panel" role="menu">
+              <div class="user-menu__head">
+                <p class="truncate text-sm font-semibold text-ink-1">{{ user?.username || copy.profile }}</p>
+                <span :class="[roleMeta.badgeClass, 'mt-1 inline-flex shrink-0 whitespace-nowrap']">{{ roleMeta.label }}</span>
+              </div>
+              <router-link to="/profile" class="user-menu__item" role="menuitem" @click="userMenuOpen = false">
+                <span>个人中心</span>
+              </router-link>
+              <router-link to="/settings" class="user-menu__item" role="menuitem" @click="userMenuOpen = false">
+                <span>设置</span>
+              </router-link>
+              <button type="button" class="user-menu__item user-menu__item--danger" role="menuitem" @click="onUserMenuLogout">
+                {{ copy.logout }}
+              </button>
+            </div>
+          </div>
           <template v-else>
             <router-link to="/login" class="btn-ghost !px-4">{{ copy.login }}</router-link>
             <router-link to="/register" class="btn-primary !px-4 hidden sm:inline-flex">{{ copy.signup }}</router-link>

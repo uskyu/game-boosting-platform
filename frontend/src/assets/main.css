@@ -362,6 +362,47 @@
   .hall-order-card--full { opacity: .52; }
   .hall-order-card--full .btn-primary { pointer-events: none; opacity: .6; }
 
+  /* 大厅语音开关（老板 2026-12-12）：纯图标圆形按钮，去掉文字省横向空间。
+     开=主色实底+轻阴影；关=灰底无阴影。触控 44px。 */
+  .hall-sound-toggle {
+    @apply inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-full transition-all duration-base ease-smooth;
+    min-width: 44px;
+  }
+
+  .hall-sound-toggle--on {
+    color: var(--on-primary);
+    background: var(--primary);
+    box-shadow: var(--shadow-card-hover);
+  }
+
+  .hall-sound-toggle--on:hover:not(:disabled) {
+    filter: brightness(1.08);
+  }
+
+  .hall-sound-toggle--off {
+    color: var(--text-3);
+    background: var(--surface-3);
+  }
+
+  .hall-sound-toggle--off:hover:not(:disabled) {
+    color: var(--text-2);
+    background: var(--surface-3-hover);
+  }
+
+  .hall-sound-toggle:active:not(:disabled) {
+    transform: scale(0.95);
+  }
+
+  .hall-sound-toggle:disabled {
+    opacity: .55;
+    cursor: not-allowed;
+  }
+
+  .hall-sound-toggle:focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 3px var(--primary-soft);
+  }
+
   @media (max-width: 767px) {
     .page-shell { @apply py-5; }
     .hall-summary__item { min-width: 33.333%; flex-basis: 33.333%; }
@@ -817,6 +858,17 @@
     color: var(--text-2);
   }
 
+  /* md–lg（平板窄屏）：收紧导航内边距与字号，避免顶栏横向溢出。
+     这一档品牌名已隐藏，导航是顶栏唯一的大块内容。 */
+  @media (max-width: 1023px) {
+    .app-nav-link {
+      @apply gap-1.5 px-2.5 text-[13px];
+    }
+    .app-nav-link svg {
+      @apply h-4 w-4;
+    }
+  }
+
   .app-nav-link:hover {
     color: var(--text-1);
     background: var(--surface-3);
@@ -836,6 +888,65 @@
   .app-command:hover {
     color: var(--text-1);
     background: var(--surface-3-hover);
+  }
+
+  /* 顶栏纯图标按钮（搜索等）：44px 触控区、无底色无文字，
+     把横向空间让给主导航（老板 2026-12-11 反馈顶栏拥挤）。 */
+  .app-icon-button {
+    @apply inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition-colors duration-base ease-smooth;
+    color: var(--text-2);
+  }
+
+  .app-icon-button:hover {
+    color: var(--text-1);
+    background: var(--surface-3);
+  }
+
+  /* 顶栏用户菜单：角色徽标 / 用户名 / 设置 / 退出四块合并成一个触发器 + 下拉，
+     右端从 4 个独立胶囊收敛成 1 个，中间导航不再被挤。 */
+  .user-menu__trigger {
+    @apply inline-flex h-10 shrink-0 items-center gap-2 rounded-full pl-1 pr-2 transition-colors duration-base ease-smooth;
+    color: var(--text-1);
+  }
+
+  .user-menu__trigger:hover {
+    background: var(--surface-3);
+  }
+
+  .user-menu__avatar {
+    @apply flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-sm font-semibold;
+    color: var(--primary);
+    background: var(--primary-soft);
+  }
+
+  .user-menu__panel {
+    @apply absolute right-0 z-50 mt-2 w-56 rounded-tile border p-1.5;
+    border-color: var(--line-1);
+    background: var(--elevated);
+    box-shadow: var(--shadow-panel);
+    animation: popIn 0.16s cubic-bezier(0.4, 0, 0.2, 1) both;
+  }
+
+  .user-menu__head {
+    @apply mb-1 border-b px-3 pb-2.5 pt-2;
+    border-color: var(--line-1);
+  }
+
+  .user-menu__item {
+    @apply flex w-full items-center gap-2 rounded-control px-3 py-2 text-left text-sm transition-colors duration-fast;
+    color: var(--text-1);
+  }
+
+  .user-menu__item:hover {
+    background: var(--surface-3);
+  }
+
+  .user-menu__item--danger {
+    color: var(--danger);
+  }
+
+  .user-menu__item--danger:hover {
+    background: var(--danger-soft);
   }
 
 
@@ -1019,6 +1130,106 @@
 
   .admin-overview {
     @apply flex items-center justify-between gap-4 px-5 py-4;
+  }
+
+  /* ──────────────────────────────
+     管理台左侧导航（老板 2026-12-11）
+     23 个模块原来挤在一条 pill 栏里折成两行、把「刷新」顶到边缘。
+     现在：桌面固定左栏 + 分组折叠子模块；移动端折叠选择器。
+  ────────────────────────────── */
+  .admin-console {
+    @apply flex flex-col gap-4 lg:flex-row lg:items-start lg:gap-6;
+  }
+
+  .admin-console__nav {
+    @apply hidden lg:block lg:w-52 lg:shrink-0;
+  }
+
+  .admin-console__groups {
+    @apply sticky top-20 space-y-1 rounded-card border p-2;
+    border-color: var(--line-1);
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
+    max-height: calc(100vh - 6.5rem);
+    overflow-y: auto;
+  }
+
+  .admin-console__group + .admin-console__group {
+    @apply mt-1 border-t pt-1;
+    border-color: var(--line-1);
+  }
+
+  .admin-console__group-head {
+    @apply flex w-full items-center justify-between gap-2 rounded-control px-2.5 py-2 text-left text-xs font-semibold uppercase tracking-wider transition-colors duration-fast;
+    color: var(--text-3);
+    letter-spacing: 0.06em;
+  }
+
+  .admin-console__group-head:hover {
+    color: var(--text-1);
+    background: var(--surface-2);
+  }
+
+  .admin-console__items {
+    @apply mt-0.5 space-y-0.5;
+  }
+
+  .admin-console__item {
+    @apply flex w-full items-center rounded-control px-3 py-2 text-left text-sm font-medium transition-colors duration-fast;
+    color: var(--text-2);
+  }
+
+  .admin-console__item:hover {
+    color: var(--text-1);
+    background: var(--surface-2);
+  }
+
+  .admin-console__item--active {
+    font-weight: 600;
+    color: var(--primary);
+    background: var(--primary-soft);
+  }
+
+  .admin-console__panel {
+    @apply min-w-0 flex-1;
+  }
+
+  /* 移动端折叠选择器（lg 以下替代侧栏） */
+  .admin-console__mobile-nav {
+    @apply relative lg:hidden;
+  }
+
+  .admin-console__mobile-trigger {
+    @apply flex w-full items-center justify-between gap-2 rounded-tile border px-4 py-3 text-left text-sm font-semibold;
+    border-color: var(--line-1);
+    background: var(--surface);
+    color: var(--text-1);
+    min-height: 44px;
+  }
+
+  .admin-console__mobile-panel {
+    @apply absolute left-0 right-0 z-40 mt-1 max-h-[65vh] overflow-y-auto rounded-tile border p-2;
+    border-color: var(--line-1);
+    background: var(--elevated);
+    box-shadow: var(--shadow-panel);
+  }
+
+  .admin-console__mobile-group {
+    @apply mb-0.5 mt-2 px-2 text-xs font-semibold uppercase tracking-wider first:mt-0;
+    color: var(--text-3);
+    letter-spacing: 0.06em;
+  }
+
+  .admin-console__mobile-item {
+    @apply flex w-full items-center rounded-control px-3 py-2.5 text-left text-sm;
+    color: var(--text-2);
+    min-height: 44px;
+  }
+
+  .admin-console__mobile-item--active {
+    font-weight: 600;
+    color: var(--primary);
+    background: var(--primary-soft);
   }
 
   .admin-overview__stats {

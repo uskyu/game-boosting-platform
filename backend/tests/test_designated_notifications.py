@@ -20,7 +20,7 @@ from app.schemas.serializers import serialize_datetime_utc
 from app.services.connection_manager import connection_manager
 
 DESIGNATED_CONTENT = "有一张指定给你的新订单「{game_name}」，请前往接单"
-PUBLIC_CONTENT = "管理员发布了新订单「{game_name}」，请前往抢单"
+PUBLIC_CONTENT = "发布了新订单「{game_name}」，请前往抢单"
 
 
 async def _make_user(

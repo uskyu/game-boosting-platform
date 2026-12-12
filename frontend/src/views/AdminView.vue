@@ -27,6 +27,7 @@ import AdminDepositLedger from '@/components/admin/AdminDepositLedger.vue'
 import AdminAnnouncements from '@/components/admin/AdminAnnouncements.vue'
 import AdminPublishApplications from '@/components/admin/AdminPublishApplications.vue'
 import AdminBoosterTags from '@/components/admin/AdminBoosterTags.vue'
+import AdminRiskBoosters from '@/components/admin/AdminRiskBoosters.vue'
 import Lightbox from '@/components/Lightbox.vue'
 import { useOrdersStore } from '@/stores/orders'
 import { useGamesStore } from '@/stores/games'
@@ -69,7 +70,75 @@ const walletStore = useWalletStore()
 const afterSalesStore = useAfterSalesStore()
 const withdrawalPayoutStore = useWithdrawalPayoutStore()
 
-const TAB_KEYS = ['dashboard', 'orders', 'order-analytics', 'publisherRanking', 'withdrawals', 'afterSales', 'wallet-adjust', 'games', 'users', 'site', 'sounds', 'storage', 'payment', 'recharges', 'service-fee', 'withdrawal-rule', 'withdrawal-category', 'payout-batches', 'deposit', 'depositLedger', 'announcements', 'publishRequests', 'boosterTags']
+// ── 管理台导航：单一数据源 ───────────────────────────────────────────
+// 23 个模块以前全塞在一条横向 pill 栏里，会折成两行并把「刷新」挤到边缘
+// （老板 2026-12-11 反馈「太紧密、难受」）。现在改为按业务分组、桌面左侧
+// 固定侧栏 + 组内子模块；标签文案保持原样，避免既有测试与外部链接失效。
+//
+// 结构：groups[].tabs[] —— 组的 key 用于折叠，tab.key 才是 activeTab 的值。
+const ADMIN_TAB_GROUPS = [
+  {
+    key: 'orders',
+    label: '订单与售后',
+    tabs: [
+      { key: 'orders', label: '派单管理' },
+      { key: 'afterSales', label: '售后管理' },
+      { key: 'order-analytics', label: '发单数据', adminOnly: true },
+      { key: 'publisherRanking', label: '发单榜', adminOnly: true },
+    ],
+  },
+  {
+    key: 'finance',
+    label: '资金',
+    tabs: [
+      { key: 'withdrawals', label: '提现处理' },
+      { key: 'wallet-adjust', label: '钱包调账' },
+      { key: 'payout-batches', label: '打款批次', adminOnly: true },
+      { key: 'payment', label: '支付设置', adminOnly: true },
+      { key: 'recharges', label: '支付记录', adminOnly: true },
+      { key: 'service-fee', label: '服务费设置', adminOnly: true },
+      { key: 'withdrawal-rule', label: '提现规则', adminOnly: true },
+      { key: 'withdrawal-category', label: '提现分类', adminOnly: true },
+    ],
+  },
+  {
+    key: 'deposit',
+    label: '保证金',
+    tabs: [
+      { key: 'deposit', label: '保证金管理', adminOnly: true },
+      { key: 'depositLedger', label: '保证金流水', adminOnly: true },
+    ],
+  },
+  {
+    key: 'users',
+    label: '用户',
+    tabs: [
+      { key: 'users', label: '用户管理', adminOnly: true },
+      { key: 'riskBoosters', label: '嫌疑打手', adminOnly: true },
+      { key: 'publishRequests', label: '发单申请', adminOnly: true },
+      { key: 'boosterTags', label: '标签管理', adminOnly: true },
+    ],
+  },
+  {
+    key: 'content',
+    label: '内容与站点',
+    tabs: [
+      { key: 'dashboard', label: '数据看板' },
+      { key: 'games', label: '游戏管理' },
+      { key: 'announcements', label: '公告管理', adminOnly: true },
+      { key: 'site', label: '站点管理', adminOnly: true },
+      { key: 'sounds', label: '通知音频', adminOnly: true },
+    ],
+  },
+  {
+    key: 'system',
+    label: '系统',
+    tabs: [{ key: 'storage', label: '对象存储', adminOnly: true }],
+  },
+]
+
+// 从分组结构派生扁平 key 列表，保证校验与 UI 永不漂移
+const TAB_KEYS = ADMIN_TAB_GROUPS.flatMap((group) => group.tabs.map((tab) => tab.key))
 
 function normalizeTab(tab) {
   const value = Array.isArray(tab) ? tab[0] : tab
@@ -78,6 +147,53 @@ function normalizeTab(tab) {
 
 // 支持 /admin?tab=orders 直达指定 tab（大厅管理员「发布订单」入口跳转用）
 const activeTab = ref(normalizeTab(route.query.tab))
+
+// 分组折叠：默认展开包含当前 tab 的组，其余收起（首屏不至于一次列出 23 项）
+const openGroups = ref(new Set([groupKeyForTab(activeTab.value)]))
+
+function groupKeyForTab(tabKey) {
+  const group = ADMIN_TAB_GROUPS.find((g) => g.tabs.some((t) => t.key === tabKey))
+  return group ? group.key : ADMIN_TAB_GROUPS[0].key
+}
+
+function toggleGroup(groupKey) {
+  const next = new Set(openGroups.value)
+  if (next.has(groupKey)) next.delete(groupKey)
+  else next.add(groupKey)
+  openGroups.value = next
+}
+
+// 移动端折叠选择器（<lg 用它替代侧栏）
+const mobileNavOpen = ref(false)
+
+function selectTab(tabKey) {
+  activeTab.value = tabKey
+  mobileNavOpen.value = false
+  // 把当前分组展开，避免切到别的组后该组仍收着
+  const next = new Set(openGroups.value)
+  next.add(groupKeyForTab(tabKey))
+  openGroups.value = next
+  // 同步到地址栏，刷新/分享后仍停在同一模块
+  if (route.query.tab !== tabKey) {
+    router.replace({ query: { ...route.query, tab: tabKey } }).catch(() => {})
+  }
+}
+
+const activeTabLabel = computed(() => {
+  for (const group of ADMIN_TAB_GROUPS) {
+    const hit = group.tabs.find((t) => t.key === activeTab.value)
+    if (hit) return hit.label
+  }
+  return '数据看板'
+})
+
+// 按 isAdmin 过滤后的分组（共享模块对普通运营也可见）
+const visibleTabGroups = computed(() =>
+  ADMIN_TAB_GROUPS.map((group) => ({
+    ...group,
+    tabs: group.tabs.filter((tab) => !tab.adminOnly || isAdmin.value),
+  })).filter((group) => group.tabs.length > 0)
+)
 
 watch(
   () => route.query.tab,
@@ -814,6 +930,8 @@ async function openPublishModal() {
     boss_contact: '',
     compensation_enabled: false,
     compensation_amount: '',
+    // 最低保证金要求：留空 = 不限制
+    min_deposit_required: '',
     service_fee_enabled: globalServiceFeeRate.value > 0,
     service_fee_rate: '',
     payout_delay_days: '',
@@ -885,6 +1003,17 @@ async function submitPublishModal() {
     }
   }
 
+  // 管理员弹窗保持最简：不填 = 不限制，填了就要求 >0（可带小数，按填写值校验）
+  const minDepositInput = String(state.min_deposit_required ?? '').trim()
+  let minDepositRequired = null
+  if (minDepositInput !== '') {
+    minDepositRequired = Number(minDepositInput)
+    if (!Number.isFinite(minDepositRequired) || minDepositRequired <= 0) {
+      state.error = '保证金要求需为大于 0 的金额'
+      return
+    }
+  }
+
   const payoutDelay = parsePayoutDelay(state.payout_delay_days, state.payout_delay_hours)
   if (payoutDelay.error) {
     state.error = payoutDelay.error
@@ -921,6 +1050,10 @@ async function submitPublishModal() {
   }
   if (state.compensation_enabled) {
     payload.compensation_amount = compensationAmount
+  }
+  // 未开启时整个键都不发（后端默认不限制）
+  if (minDepositRequired != null) {
+    payload.min_deposit_required = minDepositRequired
   }
   if (individualServiceFeeEnabled.value) {
     payload.service_fee_enabled = state.service_fee_enabled
@@ -1236,47 +1369,93 @@ onMounted(async () => {
 
 <template>
   <div class="page-shell space-y-6">
-    <section v-if="activeTab !== 'orders'" class="admin-overview surface-card">
-      <h1 class="text-lg font-semibold text-ink-1">运营管理台</h1>
+    <!-- 顶部概览：标题 + 统计 + 刷新（刷新从导航栏移到标题行，不再和 23 个模块抢宽度） -->
+    <section class="admin-overview surface-card">
+      <div class="min-w-0">
+        <p class="eyebrow">运营管理台</p>
+        <h1 class="mt-0.5 text-lg font-semibold text-ink-1">{{ activeTabLabel }}</h1>
+      </div>
       <div class="admin-overview__stats">
         <article v-for="item in dashboardStats" :key="item.label" class="admin-overview__stat">
           <strong>{{ item.value }}</strong><span>{{ item.label }}</span>
         </article>
       </div>
+      <button class="btn-secondary shrink-0 !px-4 !py-2" @click="refreshDashboard">刷新</button>
     </section>
 
     <div v-if="message.text" :class="messageClass(message.type)">{{ message.text }}</div>
 
-    <section class="surface-card p-4 sm:p-5">
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-center">
-        <nav class="tab-bar flex-1" aria-label="管理台模块">
-          <button type="button" :class="activeTab === 'dashboard' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'dashboard'">数据看板</button>
-          <button type="button" :class="activeTab === 'orders' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'orders'">派单管理</button>
-          <button v-if="isAdmin" type="button" :class="activeTab === 'order-analytics' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'order-analytics'">发单数据</button>
-          <button v-if="isAdmin" type="button" :class="activeTab === 'publisherRanking' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'publisherRanking'">发单榜</button>
-          <button type="button" :class="activeTab === 'withdrawals' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'withdrawals'">提现处理</button>
-          <button type="button" :class="activeTab === 'afterSales' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'afterSales'">售后管理</button>
-          <button type="button" :class="activeTab === 'wallet-adjust' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'wallet-adjust'">钱包调账</button>
-          <button type="button" :class="activeTab === 'games' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'games'">游戏管理</button>
-          <button v-if="isAdmin" type="button" :class="activeTab === 'users' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'users'">用户管理</button>
-          <button v-if="isAdmin" type="button" :class="activeTab === 'site' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'site'">站点管理</button>
-          <button v-if="isAdmin" type="button" :class="activeTab === 'sounds' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'sounds'">通知音频</button>
-          <button v-if="isAdmin" type="button" :class="activeTab === 'storage' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'storage'">对象存储</button>
-          <button v-if="isAdmin" type="button" :class="activeTab === 'payment' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'payment'">支付设置</button>
-          <button v-if="isAdmin" type="button" :class="activeTab === 'recharges' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'recharges'">支付记录</button>
-          <button v-if="isAdmin" type="button" :class="activeTab === 'service-fee' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'service-fee'">服务费设置</button>
-          <button v-if="isAdmin" type="button" :class="activeTab === 'withdrawal-rule' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'withdrawal-rule'">提现规则</button>
-          <button v-if="isAdmin" type="button" :class="activeTab === 'withdrawal-category' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'withdrawal-category'">提现分类</button>
-          <button v-if="isAdmin" type="button" :class="activeTab === 'payout-batches' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'payout-batches'">打款批次</button>
-          <button v-if="isAdmin" type="button" :class="activeTab === 'deposit' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'deposit'">保证金管理</button>
-          <button v-if="isAdmin" type="button" :class="activeTab === 'depositLedger' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'depositLedger'">保证金流水</button>
-          <button v-if="isAdmin" type="button" :class="activeTab === 'announcements' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'announcements'">公告管理</button>
-          <button v-if="isAdmin" type="button" :class="activeTab === 'publishRequests' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'publishRequests'">发单申请</button>
-          <button v-if="isAdmin" type="button" :class="activeTab === 'boosterTags' ? 'tab-pill-active' : 'tab-pill'" @click="activeTab = 'boosterTags'">标签管理</button>
+    <div class="admin-console">
+      <!-- ── 桌面侧栏（lg+）：分组 + 组内子模块 ── -->
+      <aside class="admin-console__nav" aria-label="管理台模块">
+        <nav class="admin-console__groups">
+          <div v-for="group in visibleTabGroups" :key="group.key" class="admin-console__group">
+            <button
+              type="button"
+              class="admin-console__group-head"
+              :aria-expanded="openGroups.has(group.key) ? 'true' : 'false'"
+              @click="toggleGroup(group.key)"
+            >
+              <span class="truncate">{{ group.label }}</span>
+              <svg
+                class="h-3.5 w-3.5 shrink-0 transition-transform duration-base"
+                :class="{ 'rotate-90': openGroups.has(group.key) }"
+                viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"
+                stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
+              >
+                <path d="m9 6 6 6-6 6" />
+              </svg>
+            </button>
+            <div v-show="openGroups.has(group.key)" class="admin-console__items">
+              <button
+                v-for="tab in group.tabs"
+                :key="tab.key"
+                type="button"
+                :class="activeTab === tab.key ? 'admin-console__item admin-console__item--active' : 'admin-console__item'"
+                :aria-current="activeTab === tab.key ? 'page' : undefined"
+                @click="selectTab(tab.key)"
+              >{{ tab.label }}</button>
+            </div>
+          </div>
         </nav>
-        <button class="btn-secondary shrink-0 !px-4 !py-2" @click="refreshDashboard">刷新</button>
+      </aside>
+
+      <!-- ── 移动端（<lg）：折叠选择器 ── -->
+      <div class="admin-console__mobile-nav">
+        <button
+          type="button"
+          class="admin-console__mobile-trigger"
+          :aria-expanded="mobileNavOpen ? 'true' : 'false'"
+          aria-haspopup="true"
+          @click="mobileNavOpen = !mobileNavOpen"
+        >
+          <span class="min-w-0 truncate">{{ activeTabLabel }}</span>
+          <svg
+            class="h-4 w-4 shrink-0 transition-transform duration-base"
+            :class="{ 'rotate-180': mobileNavOpen }"
+            viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+            stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
+          >
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </button>
+        <div v-if="mobileNavOpen" class="admin-console__mobile-panel" role="menu">
+          <div v-for="group in visibleTabGroups" :key="`m-${group.key}`">
+            <p class="admin-console__mobile-group">{{ group.label }}</p>
+            <button
+              v-for="tab in group.tabs"
+              :key="`m-${tab.key}`"
+              type="button"
+              :class="activeTab === tab.key ? 'admin-console__mobile-item admin-console__mobile-item--active' : 'admin-console__mobile-item'"
+              role="menuitem"
+              @click="selectTab(tab.key)"
+            >{{ tab.label }}</button>
+          </div>
+        </div>
       </div>
-    </section>
+
+      <!-- ── 内容区 ── -->
+      <div class="admin-console__panel">
 
     <AdminDashboard v-if="activeTab === 'dashboard'" />
     <AdminOrderAnalytics v-else-if="activeTab === 'order-analytics'" />
@@ -1296,6 +1475,7 @@ onMounted(async () => {
     <AdminAnnouncements v-else-if="activeTab === 'announcements'" />
     <AdminPublishApplications v-else-if="activeTab === 'publishRequests'" />
     <AdminBoosterTags v-else-if="activeTab === 'boosterTags'" />
+    <AdminRiskBoosters v-else-if="activeTab === 'riskBoosters'" />
 
     <section v-else-if="activeTab === 'orders'" class="surface-card admin-orders-panel">
       <div class="admin-orders-heading">
@@ -1844,6 +2024,8 @@ onMounted(async () => {
         </div>
       </div>
     </section>
+      </div><!-- /.admin-console__panel -->
+    </div><!-- /.admin-console -->
 
     <div v-if="modal" class="modal-scrim modal-scrim--sheet">
       <div class="absolute inset-0" aria-hidden="true" @click="closeModal"></div>
@@ -2296,6 +2478,13 @@ onMounted(async () => {
                 <label class="label" for="publish-compensation">赔偿金额</label>
                 <input id="publish-compensation" v-model="publishModal.compensation_amount" type="number" min="0.01" step="0.01" class="input" placeholder="例如 50" />
               </div>
+            </div>
+
+            <!-- 最低保证金要求：留空 = 不限制；填写 1000 则保证金 ≥1000 的打手才能接单 -->
+            <div class="rounded-tile border border-line-1 p-4">
+              <label class="label" for="publish-min-deposit">最低保证金要求（可选）</label>
+              <input id="publish-min-deposit" v-model="publishModal.min_deposit_required" type="number" min="1" step="1" class="input" placeholder="例如 1000" />
+              <p class="mt-1 text-xs leading-5 text-ink-3">留空表示不限制；填写 1000 则保证金 ≥1000 的打手才能接单</p>
             </div>
 
             <div>

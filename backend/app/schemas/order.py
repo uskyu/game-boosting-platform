@@ -197,6 +197,15 @@ class OrderCreate(BaseModel):
         default=False,
         description="开启后打手必须先上传 ≥1 张完成截图才能提交结单申请",
     )
+    # 老板 2026-12-11：可选「最低保证金要求」。不传 / null = 不限制，与功能
+    # 上线前的存量订单行为完全一致；填金额则只有钱包保证金不低于该值的打手
+    # 能接本单（订单仍在大厅可见，但不满足者不能接）。
+    min_deposit_required: Decimal | None = Field(
+        default=None,
+        gt=0,
+        le=100000,
+        description="接单最低保证金要求（元）：留空/不传=不限制",
+    )
     # 服务费费率（百分比，如 8 表示 8%）：仅管理员发布时可设置；
     # 不传 / null = 按平台默认费率（settings.COMMISSION_RATE）
     service_fee_rate: Decimal | None = Field(
@@ -378,6 +387,13 @@ class OrderUpdate(BaseModel):
     require_delivery_image: bool | None = Field(
         default=None,
         description="开启/关闭“必须上传完成截图才能申请结单”；不传保持不变",
+    )
+    # 显式传 null = 清除门槛（恢复不限制）；不传该字段 = 保持原值。
+    min_deposit_required: Decimal | None = Field(
+        default=None,
+        ge=0,
+        le=100000,
+        description="接单最低保证金要求（元）：不传保持不变，传 null 或不大于 0 表示取消限制",
     )
     service_fee_rate: Decimal | None = Field(
         default=None,
@@ -706,6 +722,10 @@ class OrderResponse(BaseModel):
         default=False,
         description="是否要求上传完成截图后才能申请结单",
     )
+    # 接单最低保证金要求（NULL = 不限制）。大厅卡片据此显示「需有 N 保证金」。
+    min_deposit_required: Decimal | None = Field(
+        default=None, description="接单最低保证金要求（元）：NULL=不限制"
+    )
     # 服务费（逐单费率优先，未设置回退平台全局 COMMISSION_RATE）
     service_fee_rate: Decimal | None = Field(
         default=None,
@@ -754,6 +774,14 @@ class OrderResponse(BaseModel):
     # 列表据此把「售后」按钮切为禁用态，避免同一订单重复发起。
     after_sale_pending: bool = Field(
         default=False, description="是否存在进行中的售后申请"
+    )
+    # 接单打手的当前保证金余额（老板 2026-12-11：详情页打手区块要显示）。
+    # 只在「订单详情」单条路径回填，列表/大厅保持 None——那两条路径每页几十
+    # 张卡，逐单查钱包会放大成 N+1；也不能塞进 UserBrief，否则大厅每张卡都
+    # 会带上余额。None 表示「本条响应未提供」，不是「余额为 0」。
+    booster_deposit_balance: Decimal | None = Field(
+        default=None,
+        description="接单打手当前保证金余额（仅订单详情接口返回，其它路径为 null）",
     )
 
     @field_serializer("deadline", "created_at", "updated_at", "locked_at", "delivered_at", "completed_at", "paid_at", "accept_available_at")

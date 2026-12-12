@@ -299,3 +299,103 @@ async def test_intervention_notice_response_sanitizes_unsafe_legacy_value(
     assert "javascript:" not in lowered
     assert "<iframe" not in lowered
     assert "提示" in saved
+
+
+async def test_customer_service_and_community_qr_upload_replace_delete(
+    client: AsyncClient, admin_user: dict, monkeypatch, tmp_path
+):
+    """客服 / 社群二维码：上传写入 /uploads/site/、公开可读、替换删旧文件、删除清空。"""
+    from app.core import config
+
+    monkeypatch.setattr(config.settings, "UPLOAD_DIR", str(tmp_path))
+    headers = auth_header(admin_user)
+    cases = [
+        ("customer-service-qr", "customer_service_qr_url"),
+        ("community-qr", "community_qr_url"),
+    ]
+
+    for endpoint, field in cases:
+        # 默认未配置
+        assert (await client.get("/site/settings")).json()[field] is None
+
+        response = await client.put(
+            f"/admin/site/{endpoint}",
+            files={"qr": ("qr.png", BytesIO(_PNG), "image/png")},
+            headers=headers,
+        )
+        assert response.status_code == 200, response.text
+        first_url = response.json()[field]
+        assert first_url.endswith(".png")
+        # 必须落在 site 子目录下，_remove_site_file 才能清理
+        assert first_url.startswith("/uploads/site/")
+        first_path = tmp_path / "site" / first_url.rsplit("/", 1)[-1]
+        assert first_path.is_file()
+        # 公开接口立即可读（个人中心据此渲染，无需登录）
+        assert (await client.get("/site/settings")).json()[field] == first_url
+
+        # 替换：新文件写入，旧文件从磁盘删除
+        response = await client.put(
+            f"/admin/site/{endpoint}",
+            files={"qr": ("qr2.png", BytesIO(_PNG), "image/png")},
+            headers=headers,
+        )
+        assert response.status_code == 200, response.text
+        second_url = response.json()[field]
+        assert second_url != first_url
+        second_path = tmp_path / "site" / second_url.rsplit("/", 1)[-1]
+        assert second_path.is_file()
+        assert not first_path.exists()
+
+        # 删除：清空列并删掉当前文件
+        response = await client.delete(f"/admin/site/{endpoint}", headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.json()[field] is None
+        assert not second_path.exists()
+        assert (await client.get("/site/settings")).json()[field] is None
+
+
+async def test_qr_upload_requires_admin(client: AsyncClient):
+    """二维码上传/删除仅管理员可用；未登录返回 401。"""
+    for endpoint in ("customer-service-qr", "community-qr"):
+        response = await client.put(
+            f"/admin/site/{endpoint}",
+            files={"qr": ("qr.png", BytesIO(_PNG), "image/png")},
+        )
+        assert response.status_code in (401, 403)
+        response = await client.delete(f"/admin/site/{endpoint}")
+        assert response.status_code in (401, 403)
+
+
+async def test_qr_urls_clearable_via_generic_settings_put(
+    client: AsyncClient, admin_user: dict, monkeypatch, tmp_path
+):
+    """通用站点设置保存接口也能清空/设置二维码 URL（字段出现即覆盖）。"""
+    from app.core import config
+
+    monkeypatch.setattr(config.settings, "UPLOAD_DIR", str(tmp_path))
+    headers = auth_header(admin_user)
+    response = await client.put(
+        "/admin/site/customer-service-qr",
+        files={"qr": ("qr.png", BytesIO(_PNG), "image/png")},
+        headers=headers,
+    )
+    qr_url = response.json()["customer_service_qr_url"]
+    assert qr_url
+
+    # 未传该字段：保持不变
+    response = await client.put(
+        "/admin/site/settings",
+        json={"site_name": "平台改名"},
+        headers=headers,
+    )
+    assert response.json()["customer_service_qr_url"] == qr_url
+
+    # 显式 null：清空
+    response = await client.put(
+        "/admin/site/settings",
+        json={"site_name": "平台改名", "customer_service_qr_url": None},
+        headers=headers,
+    )
+    assert response.status_code == 200
+    assert response.json()["customer_service_qr_url"] is None
+    assert (await client.get("/site/settings")).json()["customer_service_qr_url"] is None

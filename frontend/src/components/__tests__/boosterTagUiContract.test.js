@@ -85,9 +85,10 @@ describe('打手标签 UI 契约', () => {
     expect(adminViewSource).toContain(
       "import AdminBoosterTags from '@/components/admin/AdminBoosterTags.vue'",
     )
-    expect(adminViewSource).toContain("'boosterTags'")
-    expect(adminViewSource).toMatch(
-      /v-if="isAdmin"[^>]*activeTab === 'boosterTags'[^>]*>标签管理</,
+    // 2026-12-11：导航改为左侧分组侧栏，tab 由 ADMIN_TAB_GROUPS 单源声明，
+    // adminOnly 取代原来的 v-if="isAdmin"。
+    expect(adminViewSource).toContain(
+      "key: 'boosterTags', label: '标签管理', adminOnly: true",
     )
     expect(adminViewSource).toMatch(
       /<AdminBoosterTags v-else-if="activeTab === 'boosterTags'" \/>/,

@@ -216,6 +216,13 @@ class Order(Base):
     service_fee_rate: Mapped[Decimal | None] = mapped_column(
         Numeric(precision=5, scale=2), nullable=True
     )
+    # 接单最低保证金要求（老板 2026-12-11）：NULL = 不限制，与功能上线前的
+    # 存量订单完全一致；填金额则只有 wallets.deposit_balance 不低于该值的
+    # 打手能接本单。与 compensation_amount（炸单赔偿金）语义无关，且不受
+    # 「保证金玩法」总开关影响——设了门槛就必须能拦人。
+    min_deposit_required: Mapped[Decimal | None] = mapped_column(
+        Numeric(precision=10, scale=2), nullable=True
+    )
 
     # Dispatch controls (legacy status remains the workflow status)
     max_claims: Mapped[int] = mapped_column(default=1, server_default="1", nullable=False)

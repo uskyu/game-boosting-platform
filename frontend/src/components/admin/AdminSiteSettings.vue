@@ -31,6 +31,9 @@ const form = reactive({
   intervention_notice_html: '',
 })
 const file = ref(null)
+// 客服 / 社群二维码：各自独立的文件选择与上传中标记，互不影响。
+const qrFiles = reactive({ 'customer-service': null, community: null })
+const qrUploading = reactive({ 'customer-service': false, community: false })
 const notice = ref({ type: '', text: '' })
 // 只有成功拉到后端设置后才允许保存，避免用默认 true 覆盖真实配置
 const settingsLoaded = ref(false)
@@ -187,6 +190,37 @@ async function remove() {
   notice.value = r.success
     ? { type: 'success', text: 'Logo 已删除' }
     : { type: 'error', text: r.error }
+}
+
+// ── 客服 / 社群二维码上传与删除 ──
+const QR_LABELS = { 'customer-service': '客服二维码', community: '社群二维码' }
+
+async function uploadQr(kind) {
+  const target = qrFiles[kind]
+  if (!target || qrUploading[kind]) return
+  qrUploading[kind] = true
+  try {
+    const r = await store.uploadQr(kind, target)
+    notice.value = r.success
+      ? { type: 'success', text: `${QR_LABELS[kind]}已上传` }
+      : { type: 'error', text: r.error }
+    if (r.success) qrFiles[kind] = null
+  } finally {
+    qrUploading[kind] = false
+  }
+}
+
+async function removeQr(kind) {
+  if (qrUploading[kind]) return
+  qrUploading[kind] = true
+  try {
+    const r = await store.removeQr(kind)
+    notice.value = r.success
+      ? { type: 'success', text: `${QR_LABELS[kind]}已删除` }
+      : { type: 'error', text: r.error }
+  } finally {
+    qrUploading[kind] = false
+  }
 }
 
 // ── 一键收回全部普通用户发单权限（不是封禁）──
@@ -598,6 +632,86 @@ onMounted(async () => {
       <input id="site-logo" type="file" accept="image/png,image/jpeg,image/webp" class="input min-h-[44px]" @change="file = $event.target.files?.[0] || null" />
       <button type="button" class="btn-secondary mt-3 min-h-[44px] !px-5" :disabled="!file || store.loading" @click="upload">上传 Logo</button>
       <p class="mt-2 text-xs text-ink-3">推荐 512×512px PNG，透明背景，≤10MB。</p>
+    </div>
+
+    <!-- 客服 / 社群二维码：个人中心「我的服务」里展示给用户扫码 -->
+    <div class="mt-8 border-t border-line-1 pt-6">
+      <p class="text-sm font-semibold text-ink-1">服务二维码</p>
+      <p class="mt-1 text-xs leading-5 text-ink-3">
+        展示在个人中心「我的服务」的「客服」与「社群」入口里；未配置时前台显示「二维码未配置」。
+      </p>
+
+      <div class="mt-4 grid gap-5 lg:grid-cols-2">
+        <div class="rounded-tile border border-line-1 p-4">
+          <label class="label" for="site-customer-qr">客服二维码</label>
+          <div v-if="store.settings.customer_service_qr_url" class="mb-4 flex items-center gap-4">
+            <img
+              :src="store.settings.customer_service_qr_url"
+              class="h-24 w-24 rounded-card border border-line-1 object-contain"
+              alt="客服二维码"
+            />
+            <button
+              type="button"
+              class="btn-danger min-h-[44px] !px-4"
+              :disabled="qrUploading['customer-service']"
+              @click="removeQr('customer-service')"
+            >
+              删除
+            </button>
+          </div>
+          <input
+            id="site-customer-qr"
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            class="input min-h-[44px]"
+            @change="qrFiles['customer-service'] = $event.target.files?.[0] || null"
+          />
+          <button
+            type="button"
+            class="btn-secondary mt-3 min-h-[44px] !px-5"
+            :disabled="!qrFiles['customer-service'] || qrUploading['customer-service']"
+            @click="uploadQr('customer-service')"
+          >
+            {{ qrUploading['customer-service'] ? '上传中...' : '上传' }}
+          </button>
+          <p class="mt-2 text-xs text-ink-3">推荐正方形图片，≤10MB，支持 PNG/JPEG/WebP。</p>
+        </div>
+
+        <div class="rounded-tile border border-line-1 p-4">
+          <label class="label" for="site-community-qr">社群二维码</label>
+          <div v-if="store.settings.community_qr_url" class="mb-4 flex items-center gap-4">
+            <img
+              :src="store.settings.community_qr_url"
+              class="h-24 w-24 rounded-card border border-line-1 object-contain"
+              alt="社群二维码"
+            />
+            <button
+              type="button"
+              class="btn-danger min-h-[44px] !px-4"
+              :disabled="qrUploading.community"
+              @click="removeQr('community')"
+            >
+              删除
+            </button>
+          </div>
+          <input
+            id="site-community-qr"
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            class="input min-h-[44px]"
+            @change="qrFiles.community = $event.target.files?.[0] || null"
+          />
+          <button
+            type="button"
+            class="btn-secondary mt-3 min-h-[44px] !px-5"
+            :disabled="!qrFiles.community || qrUploading.community"
+            @click="uploadQr('community')"
+          >
+            {{ qrUploading.community ? '上传中...' : '上传' }}
+          </button>
+          <p class="mt-2 text-xs text-ink-3">推荐正方形图片，≤10MB，支持 PNG/JPEG/WebP。</p>
+        </div>
+      </div>
     </div>
   </section>
 </template>

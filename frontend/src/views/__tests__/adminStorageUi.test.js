@@ -47,28 +47,21 @@ describe('admin storage tab wiring', () => {
     compileView(componentSource, 'AdminStorageSettings.vue')
   })
 
-  it('adds storage to TAB_KEYS so ?tab=storage is a valid deep link', () => {
-    const tabKeys = adminSource.match(/const TAB_KEYS = \[[\s\S]*?\]/)
-    expect(tabKeys).not.toBeNull()
-    expect(tabKeys[0]).toContain("'storage'")
-    // 顺序固定在站点管理之后、支付设置之前，与后台导航布局一致
-    expect(tabKeys[0].indexOf("'storage'")).toBeGreaterThan(tabKeys[0].indexOf("'site'"))
-    expect(tabKeys[0].indexOf("'storage'")).toBeLessThan(tabKeys[0].indexOf("'payment'"))
+  it('adds storage to the tab registry so ?tab=storage is a valid deep link', () => {
+    // 2026-12-11：导航改成左侧分组侧栏，TAB_KEYS 由 ADMIN_TAB_GROUPS 派生，
+    // 不再是一个字面量数组。断言语义不变：storage 必须是合法 tab。
+    expect(adminSource).toContain("key: 'storage', label: '对象存储'")
+    expect(adminSource).toMatch(
+      /const TAB_KEYS = ADMIN_TAB_GROUPS\.flatMap\(/
+    )
   })
 
-  it('renders an admin-only 对象存储 tab right after 站点管理', () => {
-    const siteTabIndex = adminSource.indexOf('>站点管理</button>')
-    const storageTabIndex = adminSource.indexOf('>对象存储</button>')
-    expect(siteTabIndex).toBeGreaterThan(-1)
-    expect(storageTabIndex).toBeGreaterThan(siteTabIndex)
-
-    const storageButton = adminSource.slice(
-      adminSource.lastIndexOf('<button', storageTabIndex),
-      storageTabIndex + '>对象存储</button>'.length,
-    )
-    expect(storageButton).toMatch(/v-if="isAdmin"/)
-    expect(storageButton).toMatch(/activeTab === 'storage' \? 'tab-pill-active' : 'tab-pill'/)
-    expect(storageButton).toMatch(/@click="activeTab = 'storage'"/)
+  it('renders an admin-only 对象存储 tab in the 系统 group', () => {
+    // 语义：对象存储必须作为独立模块出现在分组定义里，且带 adminOnly 标记。
+    const storageEntry = "key: 'storage', label: '对象存储', adminOnly: true"
+    expect(adminSource).toContain(storageEntry)
+    // 站点管理同样保留在导航里（两者仍同属「内容与站点 / 系统」范围）
+    expect(adminSource).toContain("key: 'site', label: '站点管理', adminOnly: true")
   })
 
   it('imports and renders AdminStorageSettings like AdminSiteSettings', () => {
