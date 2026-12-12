@@ -1,11 +1,13 @@
 main:
   push:
-    - name: diag-runner
+    - name: diag-image
       runner:
         tags: cnb:arch:amd64
         cpus: 4
+      docker:
+        image: cnbcool/default-build-env:latest
       services:
         - docker
       stages:
         - name: hello
-          script: echo "WITH_RUNNER at $(date -u +%FT%TZ)" && uname -m
+          script: echo "WITH_IMAGE at $(date -u +%FT%TZ)" && docker version --format '{{.Server.Version}}'
