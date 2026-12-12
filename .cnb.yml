@@ -1,59 +1,63 @@
 # CNB 云端构建配置（主开发平台）
 #
 # 分工（2026-12-12 决定）：
-# - CNB 为主仓库 + 主构建：推 docker.cnb.cool，国内拉取快（实测 88MB/s）
+# - CNB 为主仓库 + 主构建：推 docker.cnb.cool，国内拉取快
 # - GitHub 保留同名仓库，继续用 GitHub Actions 推 ghcr.io（双保险 + 引流）
-# - 镜像名沿用旧字面量 game-boosting-platform-*，避免打断生产 .env 里 pin 的
-#   sha-xxx tag；等 CNB 稳定后再考虑改名。
+# - 镜像名沿用旧字面量 game-boosting-platform-*，避免打断生产 .env 的 sha tag
 #
-# 语法要点（官方 docs.cnb.cool/zh/build/grammar.html）：
-# - 分支键：main 精确匹配；$ 是「其他所有分支」兜底（* 不是通配符）
-# - 层级：branch → push → pipeline → stages → stage → script
-# - services 属于 pipeline 级，写在 pipeline 对象里
+# 语法参考 docs.cnb.cool/zh/build/grammar.html：
+# - 分支键 main 精确匹配；$ 是其他分支兜底（* 不是通配符）
+# - pipeline 级：runner / docker.image / services / env
+# - stage 单 job 时可省略 jobs，直接写 script（官方示例写法）
+# - timeout 用 "600s" 或 "40m" 字符串
 
 main:
   push:
     - name: build-and-push
+      runner:
+        tags: cnb:arch:amd64
+        cpus: 4
+      docker:
+        image: cnbcool/default-build-env:latest
       services:
         - docker
       stages:
         - name: 后端测试
-          script: |
-            set -euo pipefail
-            cd backend
-            python3 -m venv /tmp/venv
-            . /tmp/venv/bin/activate
-            pip install -q -r requirements.txt
-            python -m pytest -q --no-header
           timeout: 40m
+          script:
+            - set -euo pipefail
+            - cd backend
+            - python3 -m venv /tmp/venv
+            - . /tmp/venv/bin/activate
+            - pip install -q -r requirements.txt
+            - python -m pytest -q --no-header
         - name: 前端构建与测试
-          script: |
-            set -euo pipefail
-            cd frontend
-            npm ci --silent
-            npm run build
-            npx vitest run --reporter=dot
           timeout: 20m
+          script:
+            - set -euo pipefail
+            - cd frontend
+            - npm ci --silent
+            - npm run build
+            - npx vitest run --reporter=dot
         - name: 构建并推送后端镜像
-          script: |
-            set -euo pipefail
-            echo "$CNB_TOKEN" | docker login docker.cnb.cool -u cnb --password-stdin
-            IMG="docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-backend"
-            docker build -t "$IMG:latest" -t "$IMG:sha-${CNB_COMMIT}" --target production ./backend
-            docker push "$IMG:latest"
-            docker push "$IMG:sha-${CNB_COMMIT}"
           timeout: 30m
+          script:
+            - set -euo pipefail
+            - echo "$CNB_TOKEN" | docker login docker.cnb.cool -u cnb --password-stdin
+            - IMG="docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-backend"
+            - docker build -t "$IMG:latest" -t "$IMG:sha-${CNB_COMMIT}" --target production ./backend
+            - docker push "$IMG:latest"
+            - docker push "$IMG:sha-${CNB_COMMIT}"
         - name: 构建并推送前端镜像
-          script: |
-            set -euo pipefail
-            echo "$CNB_TOKEN" | docker login docker.cnb.cool -u cnb --password-stdin
-            IMG="docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-frontend"
-            docker build -t "$IMG:latest" -t "$IMG:sha-${CNB_COMMIT}" --target production ./frontend
-            docker push "$IMG:latest"
-            docker push "$IMG:sha-${CNB_COMMIT}"
           timeout: 30m
+          script:
+            - set -euo pipefail
+            - echo "$CNB_TOKEN" | docker login docker.cnb.cool -u cnb --password-stdin
+            - IMG="docker.cnb.cool/${CNB_REPO_SLUG_LOWERCASE}/game-boosting-platform-frontend"
+            - docker build -t "$IMG:latest" -t "$IMG:sha-${CNB_COMMIT}" --target production ./frontend
+            - docker push "$IMG:latest"
+            - docker push "$IMG:sha-${CNB_COMMIT}"
 
-  # main 分支也允许云原生开发（日常调试主入口）
   vscode:
     - runner:
         cpus: 8
@@ -61,30 +65,34 @@ main:
         - vscode
         - docker
 
-# 其他分支：只验证不推镜像，避免污染制品库；同时承载云原生开发入口
 $:
   push:
     - name: check-only
+      runner:
+        tags: cnb:arch:amd64
+        cpus: 4
+      docker:
+        image: cnbcool/default-build-env:latest
       services:
         - docker
       stages:
         - name: 后端测试
-          script: |
-            set -euo pipefail
-            cd backend
-            python3 -m venv /tmp/venv
-            . /tmp/venv/bin/activate
-            pip install -q -r requirements.txt
-            python -m pytest -q --no-header
           timeout: 40m
+          script:
+            - set -euo pipefail
+            - cd backend
+            - python3 -m venv /tmp/venv
+            - . /tmp/venv/bin/activate
+            - pip install -q -r requirements.txt
+            - python -m pytest -q --no-header
         - name: 前端构建与测试
-          script: |
-            set -euo pipefail
-            cd frontend
-            npm ci --silent
-            npm run build
-            npx vitest run --reporter=dot
           timeout: 20m
+          script:
+            - set -euo pipefail
+            - cd frontend
+            - npm ci --silent
+            - npm run build
+            - npx vitest run --reporter=dot
   vscode:
     - runner:
         cpus: 8
