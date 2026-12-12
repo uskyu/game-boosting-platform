@@ -1,6 +1,6 @@
 main:
   push:
-    - name: diag-two-stages
+    - name: diag-real
       runner:
         tags: cnb:arch:amd64
         cpus: 4
@@ -9,7 +9,6 @@ main:
       services:
         - docker
       stages:
-        - name: hello1
-          script: echo "STAGE1 at $(date -u +%FT%TZ)"
-        - name: hello2
-          script: echo "STAGE2 at $(date -u +%FT%TZ)" && docker version --format '{{.Server.Version}}'
+        - name: 后端测试
+          timeout: 40m
+          script: set -euo pipefail && cd backend && python3 -m venv /tmp/venv && . /tmp/venv/bin/activate && pip install -q -r requirements.txt && python -m pytest -q --no-header
