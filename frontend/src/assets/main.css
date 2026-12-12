@@ -1128,8 +1128,17 @@
     }
   }
 
+  /* 管理台整体：区块间距收紧。原来 page-shell 的 space-y-6（24px）叠加
+     每块卡片自己的 padding，纵向很松散；这里统一压到 12px。 */
+  .admin-shell {
+    @apply space-y-3 py-4 sm:py-5;
+  }
+
+  /* 顶部条：一行装下标题 + 三个统计 + 刷新，不再是占满整行的大白卡。 */
   .admin-overview {
-    @apply flex items-center justify-between gap-4 px-5 py-4;
+    @apply flex flex-wrap items-center justify-between gap-x-5 gap-y-2 rounded-tile border px-3 py-2;
+    border-color: var(--line-1);
+    background: var(--surface-2);
   }
 
   /* ──────────────────────────────
@@ -1142,11 +1151,11 @@
   }
 
   .admin-console__nav {
-    @apply hidden lg:block lg:w-52 lg:shrink-0;
+    @apply hidden lg:block lg:w-48 lg:shrink-0;
   }
 
   .admin-console__groups {
-    @apply sticky top-20 space-y-1 rounded-card border p-2;
+    @apply sticky top-20 space-y-0.5 rounded-card border p-1.5;
     border-color: var(--line-1);
     background: var(--surface);
     box-shadow: var(--shadow-card);
@@ -1154,15 +1163,17 @@
     overflow-y: auto;
   }
 
+  /* 一级分组：分组标题 + 里面是二级子模块。
+     选中态要明显：当前分组标题用主色文字 + 左侧竖条，让"我在哪个大区"一眼可见。 */
   .admin-console__group + .admin-console__group {
     @apply mt-1 border-t pt-1;
     border-color: var(--line-1);
   }
 
   .admin-console__group-head {
-    @apply flex w-full items-center justify-between gap-2 rounded-control px-2.5 py-2 text-left text-xs font-semibold uppercase tracking-wider transition-colors duration-fast;
+    @apply flex w-full items-center justify-between gap-1.5 rounded-control px-2 py-1.5 text-left text-[11px] font-semibold uppercase transition-colors duration-fast;
     color: var(--text-3);
-    letter-spacing: 0.06em;
+    letter-spacing: 0.05em;
   }
 
   .admin-console__group-head:hover {
@@ -1170,12 +1181,19 @@
     background: var(--surface-2);
   }
 
+  .admin-console__group-head--active {
+    color: var(--primary);
+  }
+
+  /* 二级子模块：比一级更紧凑（更小字号、更小行高、左侧缩进），
+     用左侧 2px 竖条表达选中，避免整块高亮把侧栏压得很重。 */
   .admin-console__items {
-    @apply mt-0.5 space-y-0.5;
+    @apply mb-0.5 ml-2 space-y-px border-l pl-1.5;
+    border-color: var(--line-1);
   }
 
   .admin-console__item {
-    @apply flex w-full items-center rounded-control px-3 py-2 text-left text-sm font-medium transition-colors duration-fast;
+    @apply flex w-full items-center rounded-[5px] px-2 py-1 text-left text-[13px] leading-5 transition-colors duration-fast;
     color: var(--text-2);
   }
 
@@ -1233,19 +1251,19 @@
   }
 
   .admin-overview__stats {
-    @apply flex items-center gap-5;
+    @apply flex flex-wrap items-center gap-4;
   }
 
   .admin-overview__stat {
-    @apply flex items-baseline gap-1.5;
+    @apply flex items-baseline gap-1;
   }
 
   .admin-overview__stat strong {
-    @apply text-xl font-semibold tabular-nums text-ink-1;
+    @apply text-base font-semibold tabular-nums text-ink-1;
   }
 
   .admin-overview__stat span {
-    @apply text-xs text-ink-2;
+    @apply text-[11px] text-ink-3;
   }
 
   .admin-orders-panel { @apply p-4 sm:p-6; }

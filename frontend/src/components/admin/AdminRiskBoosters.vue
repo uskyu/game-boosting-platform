@@ -40,36 +40,121 @@ const meta = ref({
   thresholds: {},
 })
 
-// ── 订单号反查（老板发单号来时的最快路径）──
-// 输入订单号 → 查出接这单的打手、本单表现、以及他的历史风险画像。
-// 订单本身不受时间窗口限制，窗口只影响历史画像的统计范围。
+// ── 统一搜索：一个输入框，自动识别「订单号」还是「打手 ID」──
+// 老板发订单号 → 查这单谁接的、表现如何；
+// 管理员想查某个打手 → 输 ID 查他的风险画像 + 全部接单记录。
+// 两种查询都只读，不改任何数据。
+//
+// 输入约定：
+//   120        → 按订单号查（老板最常用）
+//   B22 / 打手22 → 按打手 ID 查
+//   O120 / 订单120 → 强制按订单号查
+// 阈值面板默认收起，避免默认占掉大块纵向空间
+const thresholdsOpen = ref(false)
+
 const lookupInput = ref('')
 const lookupLoading = ref(false)
 const lookupError = ref('')
 const lookupResult = ref(null)
+// 'order' | 'booster' | null —— 决定结果区渲染哪一块
+const lookupKind = ref(null)
 
-async function runOrderLookup() {
-  const raw = String(lookupInput.value || '').trim().replace(/^#/, '')
-  if (!raw) return
+// 打手反查的接单列表：状态筛选与分页
+const boosterClaimFilter = ref('')
+const boosterClaimPage = ref(1)
+const BOOSTER_CLAIM_PAGE_SIZE = 20
+
+const BOOSTER_STATUS_OPTIONS = [
+  { value: '', label: '全部状态' },
+  { value: 'CLAIMED', label: '进行中' },
+  { value: 'DELIVERED', label: '已交付' },
+  { value: 'SETTLED', label: '已结算' },
+  { value: 'CANCELLED', label: '已撤销' },
+]
+
+async function runLookup() {
+  const rawInput = String(lookupInput.value || '').trim()
+  if (!rawInput) return
+
+  let forced = null
+  let raw = rawInput
+  const boosterPrefix = rawInput.match(/^(?:b|B|打手)\s*#?(\d+)$/)
+  const orderPrefix = rawInput.match(/^(?:o|O|订单)\s*#?(\d+)$/)
+  if (boosterPrefix) {
+    forced = 'booster'
+    raw = boosterPrefix[1]
+  } else if (orderPrefix) {
+    forced = 'order'
+    raw = orderPrefix[1]
+  } else {
+    raw = rawInput.replace(/^#/, '')
+  }
+
   if (!/^\d+$/.test(raw)) {
-    lookupError.value = '请输入纯数字订单号'
+    lookupError.value = '请输入数字：订单号直接输（如 120），查打手加前缀（如 B22）'
     lookupResult.value = null
+    lookupKind.value = null
     return
   }
+
+  const kind = forced || 'order'
   lookupLoading.value = true
   lookupError.value = ''
   lookupResult.value = null
+  lookupKind.value = null
+  boosterClaimPage.value = 1
   try {
-    const response = await api.get('/admin/risk/order-lookup', {
-      params: { order_id: Number(raw), days: days.value },
+    if (kind === 'booster') {
+      const response = await api.get('/admin/risk/booster-lookup', {
+        params: {
+          booster_id: Number(raw),
+          days: days.value,
+          status: boosterClaimFilter.value || undefined,
+          page: 1,
+          page_size: BOOSTER_CLAIM_PAGE_SIZE,
+        },
+      })
+      lookupResult.value = response.data
+      lookupKind.value = 'booster'
+    } else {
+      const response = await api.get('/admin/risk/order-lookup', {
+        params: { order_id: Number(raw), days: days.value },
+      })
+      lookupResult.value = response.data
+      lookupKind.value = 'order'
+    }
+  } catch (err) {
+    const code = err?.response?.status
+    if (code === 404) {
+      lookupError.value = kind === 'booster'
+        ? `用户 #${raw} 不存在`
+        : `订单 #${raw} 不存在`
+    } else {
+      lookupError.value = err?.message || '查询失败，请稍后重试'
+    }
+  } finally {
+    lookupLoading.value = false
+  }
+}
+
+// 打手结果里切状态 / 翻页：只重拉列表，不重复算画像
+async function reloadBoosterClaims(page = 1) {
+  if (lookupKind.value !== 'booster' || !lookupResult.value) return
+  lookupLoading.value = true
+  try {
+    const response = await api.get('/admin/risk/booster-lookup', {
+      params: {
+        booster_id: lookupResult.value.booster_id,
+        days: days.value,
+        status: boosterClaimFilter.value || undefined,
+        page,
+        page_size: BOOSTER_CLAIM_PAGE_SIZE,
+      },
     })
     lookupResult.value = response.data
+    boosterClaimPage.value = page
   } catch (err) {
-    // 404 = 订单不存在，这是正常业务结果，单独提示
-    const status = err?.response?.status
-    lookupError.value = status === 404
-      ? `订单 #${raw} 不存在`
-      : (err?.message || '查询失败，请稍后重试')
+    lookupError.value = err?.message || '加载接单列表失败'
   } finally {
     lookupLoading.value = false
   }
@@ -78,7 +163,10 @@ async function runOrderLookup() {
 function clearLookup() {
   lookupInput.value = ''
   lookupResult.value = null
+  lookupKind.value = null
   lookupError.value = ''
+  boosterClaimFilter.value = ''
+  boosterClaimPage.value = 1
 }
 
 // 反查结果里"值得注意"的信号：命中规则、本单被扣款、交付驳回
@@ -202,270 +290,217 @@ onMounted(fetchList)
 </script>
 
 <template>
-  <section class="surface-card p-4 sm:p-6">
-    <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-      <div>
-        <p class="eyebrow">风控</p>
-        <h2 class="text-2xl font-semibold text-ink-1">嫌疑打手</h2>
-        <p class="mt-1 text-sm text-ink-2">
-          按窗口聚合撤销率、被扣赔付/售后款、售后次数与「接单后极快交付」。
-          本页只读，处置请到用户管理里确认后操作。
-        </p>
-      </div>
-      <div class="flex flex-wrap items-center gap-2">
-        <select v-model.number="days" class="input min-h-[40px] sm:w-36" aria-label="统计窗口" @change="fetchList">
-          <option v-for="option in DAY_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
-        </select>
-        <button
-          type="button"
-          :class="onlyHits ? 'filter-pill-active' : 'filter-pill'"
-          :aria-pressed="onlyHits"
-          @click="onlyHits = !onlyHits; fetchList()"
-        >{{ onlyHits ? '只看命中' : '全部打手' }}</button>
-        <button type="button" class="btn-secondary !px-4" :disabled="loading" @click="fetchList">
-          {{ loading ? '加载中...' : '刷新' }}
-        </button>
-      </div>
-    </div>
-
-    <!-- 订单号反查：老板发单号来问「这单谁接的、有没有问题」时用 -->
-    <div class="mt-4 rounded-tile border border-line-1 bg-surface-2 p-3">
-      <label class="label" for="risk-order-lookup">按订单号查接单打手</label>
-      <div class="flex flex-wrap items-center gap-2">
+  <section class="surface-card p-4 sm:p-5">
+    <!-- 工具条：搜索 + 时间窗 + 只看命中 + 刷新，一行装下。标题由页头统一显示，这里不再重复。 -->
+    <div class="flex flex-wrap items-center gap-2">
+      <div class="flex min-w-0 flex-1 items-center gap-2">
         <input
-          id="risk-order-lookup"
+          id="risk-lookup"
           v-model="lookupInput"
           type="text"
-          inputmode="numeric"
-          class="input min-h-[40px] flex-1 sm:max-w-xs"
-          placeholder="输入订单号，例如 114"
-          @keyup.enter="runOrderLookup"
+          class="input min-h-[38px] min-w-0 flex-1 sm:max-w-[18rem]"
+          placeholder="订单号，或 B+打手ID（如 B22）"
+          @keyup.enter="runLookup"
         />
         <button
           type="button"
-          class="btn-primary !px-5"
+          class="btn-primary shrink-0 !px-4 !py-1.5 text-xs"
           :disabled="lookupLoading || !lookupInput.trim()"
-          @click="runOrderLookup"
-        >{{ lookupLoading ? '查询中...' : '查询' }}</button>
+          @click="runLookup"
+        >{{ lookupLoading ? '查询中' : '查询' }}</button>
         <button
           v-if="lookupResult || lookupError"
           type="button"
-          class="btn-ghost !px-3"
+          class="btn-ghost shrink-0 !px-2 !py-1.5 text-xs"
           @click="clearLookup"
         >清空</button>
       </div>
-      <p class="mt-1.5 text-xs leading-5 text-ink-3">
-        订单号不受上方时间窗口限制，旧单也能查；窗口只影响打手历史画像的统计范围。
-      </p>
+      <select v-model.number="days" class="input min-h-[38px] shrink-0 text-xs sm:w-28" aria-label="统计窗口" @change="fetchList">
+        <option v-for="option in DAY_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
+      </select>
+      <button
+        type="button"
+        :class="onlyHits ? 'filter-pill-active' : 'filter-pill'"
+        class="shrink-0 text-xs"
+        :aria-pressed="onlyHits"
+        @click="onlyHits = !onlyHits; fetchList()"
+      >{{ onlyHits ? '只看命中' : '全部' }}</button>
+      <button type="button" class="btn-secondary shrink-0 !px-3 !py-1.5 text-xs" :disabled="loading" @click="fetchList">
+        {{ loading ? '…' : '刷新' }}
+      </button>
+      <button
+        type="button"
+        class="btn-ghost shrink-0 !px-2 !py-1.5 text-xs"
+        :aria-expanded="thresholdsOpen ? 'true' : 'false'"
+        @click="thresholdsOpen = !thresholdsOpen"
+      >阈值{{ thresholdsOpen ? ' ▲' : ' ▼' }}</button>
+    </div>
 
-      <div v-if="lookupError" class="message-error mt-3">{{ lookupError }}</div>
+    <!-- 阈值：展开才占空间 -->
+    <div v-if="thresholdsOpen" class="mt-2 grid gap-2 rounded-tile border border-line-1 bg-surface-2 p-2 sm:grid-cols-2 lg:grid-cols-5">
+      <div>
+        <label class="text-[11px] text-ink-3" for="risk-cancel-rate">撤销率</label>
+        <input id="risk-cancel-rate" v-model.number="thresholds.cancel_rate" type="number" min="0" max="1" step="0.05" class="input min-h-[34px] text-xs" @change="fetchList" />
+      </div>
+      <div>
+        <label class="text-[11px] text-ink-3" for="risk-cancel-samples">最小样本</label>
+        <input id="risk-cancel-samples" v-model.number="thresholds.cancel_min_samples" type="number" min="1" max="100" step="1" class="input min-h-[34px] text-xs" @change="fetchList" />
+      </div>
+      <div>
+        <label class="text-[11px] text-ink-3" for="risk-penalty">扣款次数</label>
+        <input id="risk-penalty" v-model.number="thresholds.penalty_count" type="number" min="1" max="100" step="1" class="input min-h-[34px] text-xs" @change="fetchList" />
+      </div>
+      <div>
+        <label class="text-[11px] text-ink-3" for="risk-after-sale">售后次数</label>
+        <input id="risk-after-sale" v-model.number="thresholds.after_sale_count" type="number" min="1" max="100" step="1" class="input min-h-[34px] text-xs" @change="fetchList" />
+      </div>
+      <div>
+        <label class="text-[11px] text-ink-3" for="risk-fast">极快交付次数</label>
+        <input id="risk-fast" v-model.number="thresholds.fast_delivery_count" type="number" min="1" max="100" step="1" class="input min-h-[34px] text-xs" @change="fetchList" />
+      </div>
+    </div>
 
-      <!-- 反查结果 -->
-      <div v-if="lookupResult" class="mt-3 space-y-2">
-        <div class="flex flex-wrap items-center gap-2 text-sm">
-          <span class="font-semibold text-ink-1">
-            订单 #{{ lookupResult.order.id }}
-          </span>
-          <span class="text-ink-2">{{ lookupResult.order.title || lookupResult.order.game_name }}</span>
-          <span class="tag !bg-surface-3 !text-ink-1 tabular-nums">{{ formatMoneyFixed(lookupResult.order.price) }}</span>
-          <span class="tag !bg-surface-3 !text-ink-2">{{ lookupResult.order.status }}</span>
-          <span v-if="lookupResult.order.created_at" class="text-xs text-ink-3 tabular-nums">
-            {{ lookupResult.order.created_at.replace('T', ' ').slice(0, 19) }}
-          </span>
+    <div v-if="error" class="message-error mt-2 text-xs">{{ error }}</div>
+    <div v-if="lookupError" class="message-error mt-2 text-xs">{{ lookupError }}</div>
+
+    <!-- 订单反查结果 -->
+    <div v-if="lookupKind === 'order' && lookupResult" class="mt-3 rounded-tile border border-line-1 bg-surface-2 p-3">
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <span class="font-semibold text-ink-1">#{{ lookupResult.order.id }}</span>
+        <span class="text-ink-2">{{ lookupResult.order.title || lookupResult.order.game_name }}</span>
+        <span class="tabular-nums text-ink-1">{{ formatMoneyFixed(lookupResult.order.price) }}</span>
+        <span class="text-ink-3">{{ lookupResult.order.status }}</span>
+      </div>
+      <p v-if="!lookupResult.has_claim" class="mt-2 text-xs text-ink-3">该订单还没有人接单。</p>
+      <div v-for="claim in lookupResult.claims" :key="claim.booster_id" class="mt-2 rounded-tile bg-surface p-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-1.5 text-xs">
+            <span class="font-semibold text-ink-1">{{ claim.booster_name }}</span>
+            <span class="text-ink-3">ID {{ claim.booster_id }}</span>
+            <span v-for="flag in lookupFlags(claim)" :key="flag" class="tag !bg-danger-soft !text-danger">{{ flag }}</span>
+          </div>
+          <button type="button" class="btn-ghost btn-compact" @click="goUserDetail({ booster_id: claim.booster_id, username: claim.booster_name })">用户管理 →</button>
         </div>
-
-        <div v-if="!lookupResult.has_claim" class="empty-panel !py-4">
-          <p class="text-sm text-ink-2">该订单还没有人接单，暂无打手可查。</p>
+        <div class="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-ink-2">
+          <span>{{ claim.claim_status }}</span>
+          <span v-if="claim.claim_to_deliver_seconds != null" :class="claim.claim_to_deliver_seconds <= meta.fast_delivery_seconds ? 'font-semibold text-danger' : ''">
+            交付 {{ claim.claim_to_deliver_seconds }}s
+          </span>
+          <span v-else class="text-ink-3">未交付</span>
+          <span v-if="Number(claim.penalty_on_this_order || 0) > 0" class="font-semibold text-danger">扣 {{ formatMoneyFixed(claim.penalty_on_this_order) }}</span>
+          <span v-if="claim.delivery_rejection_reason" class="text-warning">驳回：{{ claim.delivery_rejection_reason }}</span>
         </div>
-
-        <div
-          v-for="claim in lookupResult.claims"
-          :key="claim.booster_id"
-          class="rounded-tile border border-line-1 bg-surface p-3"
-        >
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="text-sm font-semibold text-ink-1">{{ claim.booster_name }}</span>
-              <span class="tag !bg-surface-3 !text-ink-2 tabular-nums">ID {{ claim.booster_id }}</span>
-              <span
-                v-for="flag in lookupFlags(claim)"
-                :key="flag"
-                class="tag !bg-danger-soft !text-danger"
-              >{{ flag }}</span>
-            </div>
-            <button
-              type="button"
-              class="btn-ghost btn-compact"
-              @click="goUserDetail({ booster_id: claim.booster_id, username: claim.booster_name })"
-            >去用户管理 →</button>
-          </div>
-
-          <!-- 本单表现 -->
-          <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-2 tabular-nums">
-            <span>名额状态 {{ claim.claim_status }}</span>
-            <span>接单 {{ claim.claimed_at ? claim.claimed_at.replace('T',' ').slice(5,19) : '—' }}</span>
-            <span>
-              交付耗时
-              <strong :class="claim.claim_to_deliver_seconds != null && claim.claim_to_deliver_seconds <= meta.fast_delivery_seconds ? 'text-danger' : ''">
-                {{ claim.claim_to_deliver_seconds != null ? claim.claim_to_deliver_seconds + ' 秒' : '未交付' }}
-              </strong>
-            </span>
-            <span v-if="Number(claim.penalty_on_this_order || 0) > 0" class="text-danger font-semibold">
-              本单扣款 {{ formatMoneyFixed(claim.penalty_on_this_order) }}
-            </span>
-            <span v-if="claim.approved_deduction" class="text-danger">
-              审核扣赔 {{ formatMoneyFixed(claim.approved_deduction) }}
-            </span>
-          </div>
-          <p v-if="claim.delivery_rejection_reason" class="mt-1 text-xs text-warning">
-            交付驳回原因：{{ claim.delivery_rejection_reason }}
-          </p>
-
-          <!-- 历史画像 -->
-          <div class="mt-2 border-t border-line-1 pt-2 text-xs text-ink-2 tabular-nums">
-            <span class="text-ink-3">近 {{ lookupResult.profile_days }} 天画像：</span>
-            撤销 {{ claim.cancelled_claims }}/{{ claim.total_claims }}
-            <template v-if="claim.total_claims">（{{ Math.round(claim.cancel_rate * 100) }}%）</template>
-            · 扣款 {{ claim.penalty_count }} 次 {{ formatMoneyFixed(claim.penalty_amount) }}
-            · 售后 {{ claim.after_sale_count }}
-            · 极快交付 {{ claim.fast_delivery_count }} 次
-            · 保证金 {{ formatMoneyFixed(claim.deposit_balance) }}
-            · 信用分 {{ claim.credit_score ?? '—' }}
-            <span
-              v-for="label in claim.hit_rule_labels"
-              :key="`l-${label}`"
-              class="tag ml-1 !bg-danger-soft !text-danger"
-            >{{ label }}</span>
-          </div>
+        <div class="mt-1 text-[11px] tabular-nums text-ink-3">
+          近{{ lookupResult.profile_days }}天：撤销 {{ claim.cancelled_claims }}/{{ claim.total_claims }}
+          · 扣款 {{ claim.penalty_count }}次 {{ formatMoneyFixed(claim.penalty_amount) }}
+          · 售后 {{ claim.after_sale_count }} · 极快 {{ claim.fast_delivery_count }}
+          · 保证金 {{ formatMoneyFixed(claim.deposit_balance) }}
+          <span v-for="label in claim.hit_rule_labels" :key="`l-${label}`" class="tag ml-1 !bg-danger-soft !text-danger">{{ label }}</span>
         </div>
       </div>
     </div>
 
-    <!-- 阈值：默认值只是起点，改了立刻反映到结果上 -->
-    <details class="mt-4 rounded-tile border border-line-1 bg-surface-2 p-3">
-      <summary class="cursor-pointer text-sm font-semibold text-ink-1">判定阈值（可调）</summary>
-      <div class="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-        <div>
-          <label class="label" for="risk-cancel-rate">撤销率阈值</label>
-          <input id="risk-cancel-rate" v-model.number="thresholds.cancel_rate" type="number" min="0" max="1" step="0.05" class="input" @change="fetchList" />
-          <p class="helper-text">0.25 = 25%</p>
+    <!-- 打手反查结果 -->
+    <div v-if="lookupKind === 'booster' && lookupResult" class="mt-3 rounded-tile border border-line-1 bg-surface-2 p-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <span class="font-semibold text-ink-1">{{ lookupResult.username }}</span>
+          <span class="text-ink-3">ID {{ lookupResult.booster_id }}</span>
+          <span v-for="label in lookupResult.hit_rule_labels" :key="label" class="tag !bg-danger-soft !text-danger">{{ label }}</span>
         </div>
-        <div>
-          <label class="label" for="risk-cancel-samples">撤销率最小样本</label>
-          <input id="risk-cancel-samples" v-model.number="thresholds.cancel_min_samples" type="number" min="1" max="100" step="1" class="input" @change="fetchList" />
-          <p class="helper-text">避免 1 单撤 1 单就报警</p>
-        </div>
-        <div>
-          <label class="label" for="risk-penalty">扣款次数</label>
-          <input id="risk-penalty" v-model.number="thresholds.penalty_count" type="number" min="1" max="100" step="1" class="input" @change="fetchList" />
-        </div>
-        <div>
-          <label class="label" for="risk-after-sale">售后次数</label>
-          <input id="risk-after-sale" v-model.number="thresholds.after_sale_count" type="number" min="1" max="100" step="1" class="input" @change="fetchList" />
-        </div>
-        <div>
-          <label class="label" for="risk-fast">极快交付次数</label>
-          <input id="risk-fast" v-model.number="thresholds.fast_delivery_count" type="number" min="1" max="100" step="1" class="input" @change="fetchList" />
-          <p class="helper-text">阈值内交付 ≤ {{ fastSecondsLabel() }} 记为极快</p>
+        <button type="button" class="btn-ghost btn-compact" @click="goUserDetail({ booster_id: lookupResult.booster_id, username: lookupResult.username })">用户管理 →</button>
+      </div>
+      <div class="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-ink-2">
+        <span>撤销 {{ lookupResult.cancelled_claims }}/{{ lookupResult.total_claims }}（{{ Math.round(lookupResult.cancel_rate * 100) }}%）</span>
+        <span>扣款 {{ lookupResult.penalty_count }}次 {{ formatMoneyFixed(lookupResult.penalty_amount) }}</span>
+        <span>售后 {{ lookupResult.after_sale_count }}</span>
+        <span>极快 {{ lookupResult.fast_delivery_count }}</span>
+        <span>保证金 {{ formatMoneyFixed(lookupResult.deposit_balance) }}</span>
+        <span>信用 {{ lookupResult.credit_score ?? '—' }}</span>
+      </div>
+
+      <div class="mt-2 flex flex-wrap items-center gap-2">
+        <select v-model="boosterClaimFilter" class="input min-h-[32px] w-28 text-xs" aria-label="接单状态" @change="reloadBoosterClaims(1)">
+          <option v-for="o in BOOSTER_STATUS_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+        </select>
+        <span class="text-[11px] text-ink-3">共 {{ lookupResult.claims_total }} 条</span>
+        <template v-if="lookupResult.claims_total > BOOSTER_CLAIM_PAGE_SIZE">
+          <button type="button" class="btn-ghost btn-compact" :disabled="boosterClaimPage <= 1 || lookupLoading" @click="reloadBoosterClaims(boosterClaimPage - 1)">‹</button>
+          <span class="text-[11px] tabular-nums text-ink-2">{{ boosterClaimPage }} / {{ Math.ceil(lookupResult.claims_total / BOOSTER_CLAIM_PAGE_SIZE) }}</span>
+          <button type="button" class="btn-ghost btn-compact" :disabled="boosterClaimPage * BOOSTER_CLAIM_PAGE_SIZE >= lookupResult.claims_total || lookupLoading" @click="reloadBoosterClaims(boosterClaimPage + 1)">›</button>
+        </template>
+      </div>
+      <div v-if="lookupResult.claims?.length" class="mt-1.5 divide-y divide-line-1 text-xs">
+        <div v-for="(item, idx) in lookupResult.claims" :key="item.order?.id ?? idx" class="flex flex-wrap items-center gap-x-3 gap-y-0.5 py-1.5">
+          <a :href="`/orders/${item.order?.id}`" target="_blank" rel="noopener" class="tabular-nums text-primary hover:underline">#{{ item.order?.id }}</a>
+          <span class="min-w-0 flex-1 truncate text-ink-2">{{ item.order?.title || item.order?.game_name || '—' }}</span>
+          <span class="tabular-nums text-ink-1">{{ formatMoneyFixed(item.order?.price) }}</span>
+          <span class="text-ink-3">{{ item.status }}</span>
         </div>
       </div>
-    </details>
+      <p v-else class="mt-2 text-[11px] text-ink-3">该筛选下没有接单记录。</p>
+    </div>
 
-    <div v-if="error" class="message-error mt-4">{{ error }}</div>
-
-    <p v-if="!loading && !error" class="mt-4 text-xs text-ink-3">
-      窗口内共有 {{ meta.scanned_boosters }} 个打手有接单记录，命中 {{ meta.total }} 个候选。
-    </p>
-
-    <div v-if="loading" class="mt-5 space-y-2" aria-busy="true">
-      <div v-for="n in 4" :key="`risk-skeleton-${n}`" class="skeleton h-16 !rounded-tile"></div>
+    <div v-if="loading" class="mt-3 space-y-1.5" aria-busy="true">
+      <div v-for="n in 3" :key="`risk-skeleton-${n}`" class="skeleton h-12 !rounded-tile"></div>
     </div>
 
     <template v-else>
-      <div v-if="!items.length" class="empty-panel mt-5">
-        <div class="empty-state">
-          <div class="empty-state__icon">🛡️</div>
-          <p class="empty-state__title">当前条件下没有命中的打手</p>
-          <p class="empty-state__copy">可以放宽阈值或换一个更大的统计窗口再看看。</p>
-        </div>
+      <div v-if="!items.length" class="empty-panel mt-3 !py-6">
+        <p class="text-sm text-ink-2">当前条件下没有命中的打手</p>
+        <p class="mt-1 text-xs text-ink-3">可放宽阈值或换更大的统计窗口</p>
       </div>
 
-      <div v-else class="mt-5 space-y-2">
-        <article
-          v-for="row in items"
-          :key="row.booster_id"
-          class="rounded-tile border border-line-1 bg-surface-2 p-3"
-        >
-          <div class="flex flex-wrap items-start justify-between gap-3">
-            <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
-                <span class="text-sm font-semibold text-ink-1">{{ row.username }}</span>
-                <span class="tag !bg-surface-3 !text-ink-2 tabular-nums">ID {{ row.booster_id }}</span>
-                <span
-                  v-for="key in row.hit_rules"
-                  :key="key"
-                  class="tag !bg-danger-soft !text-danger"
-                >{{ hitRuleLabel(key) }}</span>
-              </div>
-              <div class="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-2 tabular-nums">
-                <span>保证金 {{ formatMoneyFixed(row.deposit_balance) }}</span>
-                <span>信用分 {{ row.credit_score ?? '—' }}</span>
-                <span>接单 {{ row.total_claims }}</span>
-                <span>撤销 {{ row.cancelled_claims }}（{{ rateLabel(row.cancel_rate) }}）</span>
-                <span>扣款 {{ row.penalty_count }} 次 / {{ formatMoneyFixed(row.penalty_amount) }}</span>
-                <span>售后 {{ row.after_sale_count }}</span>
-                <span>极快交付 {{ row.fast_delivery_count }} 次</span>
-              </div>
+      <div v-else class="mt-3 divide-y divide-line-1">
+        <article v-for="row in items" :key="row.booster_id" class="py-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex min-w-0 flex-wrap items-center gap-1.5 text-xs">
+              <span class="text-[13px] font-semibold text-ink-1">{{ row.username }}</span>
+              <span class="text-ink-3">ID {{ row.booster_id }}</span>
+              <span v-for="key in row.hit_rules" :key="key" class="tag !bg-danger-soft !text-danger">{{ hitRuleLabel(key) }}</span>
             </div>
-            <div class="flex shrink-0 flex-wrap items-center gap-2">
-              <button type="button" class="btn-secondary btn-compact" @click="toggleEvidence(row)">
-                {{ expanded.has(row.booster_id) ? '收起证据' : '查看证据' }}
-              </button>
-              <button type="button" class="btn-ghost btn-compact" @click="goUserDetail(row)">去用户管理 →</button>
+            <div class="flex shrink-0 items-center gap-1">
+              <button type="button" class="btn-ghost btn-compact" @click="toggleEvidence(row)">{{ expanded.has(row.booster_id) ? '收起' : '证据' }}</button>
+              <button type="button" class="btn-ghost btn-compact" @click="goUserDetail(row)">处置 →</button>
             </div>
           </div>
-
-          <!-- 命中规则对应的订单号：一眼能看到是哪几单 -->
-          <div v-if="Object.keys(row.evidence || {}).length" class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-ink-3">
-            <span v-for="(ids, ruleKey) in row.evidence" :key="ruleKey" class="tabular-nums">
-              {{ hitRuleLabel(ruleKey) }}：
-              <a
-                v-for="id in orderIdsFor(row, ruleKey)"
-                :key="`${ruleKey}-${id}`"
-                class="text-primary underline-offset-4 hover:underline"
-                :href="`/orders/${id}`"
-                target="_blank"
-                rel="noopener"
-              >#{{ id }}</a>
-            </span>
+          <div class="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] tabular-nums text-ink-2">
+            <span>保证金 {{ formatMoneyFixed(row.deposit_balance) }}</span>
+            <span>信用 {{ row.credit_score ?? '—' }}</span>
+            <span>接单 {{ row.total_claims }}</span>
+            <span>撤销 {{ row.cancelled_claims }}（{{ rateLabel(row.cancel_rate) }}）</span>
+            <span>扣款 {{ row.penalty_count }}次 {{ formatMoneyFixed(row.penalty_amount) }}</span>
+            <span v-if="row.after_sale_count">售后 {{ row.after_sale_count }}</span>
+            <span v-if="row.fast_delivery_count">极快 {{ row.fast_delivery_count }}</span>
+          </div>
+          <div v-if="Object.keys(row.evidence || {}).length" class="mt-1 flex flex-wrap gap-x-2.5 gap-y-0.5 text-[11px] tabular-nums">
+            <a
+              v-for="id in [...new Set(Object.values(row.evidence || {}).flat())]"
+              :key="`ev-${id}`"
+              :href="`/orders/${id}`"
+              target="_blank"
+              rel="noopener"
+              class="text-primary hover:underline"
+            >#{{ id }}</a>
           </div>
 
-          <div v-if="expanded.has(row.booster_id)" class="mt-3 border-t border-line-1 pt-3">
-            <div v-if="evidenceLoading[row.booster_id]" class="skeleton-line h-10 w-full"></div>
-            <div v-else-if="!evidenceFor(row).length" class="text-xs text-ink-3">窗口内没有名额明细。</div>
+          <div v-if="expanded.has(row.booster_id)" class="mt-2 border-t border-line-1 pt-2">
+            <div v-if="evidenceLoading[row.booster_id]" class="skeleton-line h-8 w-full"></div>
+            <div v-else-if="!evidenceFor(row).length" class="text-[11px] text-ink-3">窗口内没有名额明细</div>
             <div v-else class="scroll-x">
-              <table class="data-table">
+              <table class="data-table text-xs">
                 <thead>
-                  <tr>
-                    <th>订单号</th>
-                    <th>游戏</th>
-                    <th>金额</th>
-                    <th>名额状态</th>
-                    <th>接单时间</th>
-                    <th>交付耗时</th>
-                  </tr>
+                  <tr><th>订单</th><th>游戏</th><th>金额</th><th>状态</th><th>接单</th><th>交付耗时</th></tr>
                 </thead>
                 <tbody>
                   <tr v-for="item in evidenceFor(row)" :key="item.order_id">
-                    <td class="tabular-nums">
-                      <a :href="`/orders/${item.order_id}`" target="_blank" rel="noopener" class="text-primary hover:underline">#{{ item.order_id }}</a>
-                    </td>
+                    <td class="tabular-nums"><a :href="`/orders/${item.order_id}`" target="_blank" rel="noopener" class="text-primary hover:underline">#{{ item.order_id }}</a></td>
                     <td>{{ item.game_name || '—' }}</td>
                     <td class="tabular-nums">{{ formatMoneyFixed(item.price) }}</td>
                     <td>{{ item.claim_status }}</td>
-                    <td class="tabular-nums">{{ item.claimed_at ? item.claimed_at.replace('T', ' ').slice(0, 19) : '—' }}</td>
-                    <td class="tabular-nums" :class="item.claim_to_deliver_seconds != null && item.claim_to_deliver_seconds <= meta.fast_delivery_seconds ? 'text-danger font-semibold' : ''">
-                      {{ item.claim_to_deliver_seconds != null ? `${item.claim_to_deliver_seconds} 秒` : '未交付' }}
+                    <td class="tabular-nums text-ink-3">{{ item.claimed_at ? item.claimed_at.replace('T',' ').slice(5,19) : '—' }}</td>
+                    <td class="tabular-nums" :class="item.claim_to_deliver_seconds != null && item.claim_to_deliver_seconds <= meta.fast_delivery_seconds ? 'font-semibold text-danger' : ''">
+                      {{ item.claim_to_deliver_seconds != null ? item.claim_to_deliver_seconds + 's' : '未交付' }}
                     </td>
                   </tr>
                 </tbody>

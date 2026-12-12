@@ -14,6 +14,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from app.api.deps import DatabaseSession, get_current_admin
 from app.models.user import User
@@ -294,4 +295,128 @@ async def lookup_order_booster(
         has_claim=payload["has_claim"],
         claims=claims,
         profile_days=payload["profile_days"],
+    )
+
+
+# =============================================================================
+# 打手反查：输入打手 ID / 昵称 → 他的风险画像 + 接单列表
+# =============================================================================
+
+
+class BoosterLookupResponse(BaseModel):
+    """打手反查结果。"""
+
+    booster_id: int
+    username: str
+    deposit_balance: str = "0.00"
+    credit_score: int | None = None
+    # 风险画像（窗口内）
+    profile_days: int
+    total_claims: int = 0
+    cancelled_claims: int = 0
+    cancel_rate: float = 0.0
+    penalty_count: int = 0
+    penalty_amount: str = "0.00"
+    after_sale_count: int = 0
+    fast_delivery_count: int = 0
+    hit_rules: list[str] = Field(default_factory=list)
+    hit_rule_labels: list[str] = Field(default_factory=list)
+    # 接单列表（分页）
+    claims_total: int = 0
+    claims_page: int = 1
+    claims_page_size: int = 20
+    claims: list[dict] = Field(default_factory=list)
+
+
+@router.get(
+    "/booster-lookup",
+    response_model=BoosterLookupResponse,
+    summary="按打手 ID 反查风险画像与接单列表",
+    description=(
+        "管理员输入打手用户 ID，一次拿到：该打手在统计窗口内的风险画像"
+        "（与嫌疑列表同口径）+ 他的接单记录列表（支持状态筛选与关键词搜索）。"
+    ),
+)
+async def lookup_booster(
+    db: DatabaseSession,
+    current_admin: Annotated[User, Depends(get_current_admin)],
+    booster_id: int = Query(ge=1, description="打手用户 ID"),
+    days: int = Query(30, ge=1, le=180, description="画像统计窗口天数"),
+    status_filter: Annotated[
+        str | None,
+        Query(alias="status", description="按接单状态筛选：CLAIMED/DELIVERED/SETTLED/CANCELLED"),
+    ] = None,
+    q: Annotated[
+        str | None,
+        Query(max_length=100, description="搜索订单号、标题、游戏或需求内容"),
+    ] = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+) -> BoosterLookupResponse:
+    """按打手 ID 反查：风险画像 + 接单列表。
+
+    画像与嫌疑列表共用同一个聚合 service，避免两处数字对不上；
+    接单列表复用 list_my_claims（管理端查看某用户接单记录的既有实现）。
+    """
+    from app.models.user import UserRole
+    from app.models.order import ClaimLifecycleStatus
+    from app.services.order_service import get_order_service
+
+    target = (
+        await db.execute(
+            select(User).where(User.id == booster_id)
+        )
+    ).scalar_one_or_none()
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"用户 #{booster_id} 不存在",
+        )
+
+    # 1. 风险画像：复用嫌疑列表的聚合逻辑，取该打手那一行
+    risk_service = get_booster_risk_service(db)
+    all_rows = await risk_service.scan(
+        days=days,
+        thresholds=RiskThresholds(),
+        only_hits=False,
+        limit=10_000,
+    )
+    profile = next((r for r in all_rows if r.booster_id == booster_id), None)
+
+    # 2. 接单列表：复用既有实现，状态筛选值非法时忽略而不是 500
+    claim_status = None
+    if status_filter:
+        try:
+            claim_status = ClaimLifecycleStatus(status_filter)
+        except ValueError:
+            claim_status = None
+    items, total = await get_order_service(db).list_my_claims(
+        booster_id,
+        status_filter=claim_status,
+        page=page,
+        page_size=page_size,
+        q=q,
+    )
+
+    return BoosterLookupResponse(
+        booster_id=booster_id,
+        username=target.username,
+        deposit_balance=str(profile.deposit_balance) if profile else "0.00",
+        credit_score=profile.credit_score if profile else None,
+        profile_days=days,
+        total_claims=profile.total_claims if profile else 0,
+        cancelled_claims=profile.cancelled_claims if profile else 0,
+        cancel_rate=profile.cancel_rate if profile else 0.0,
+        penalty_count=profile.penalty_count if profile else 0,
+        penalty_amount=str(profile.penalty_amount) if profile else "0.00",
+        after_sale_count=profile.after_sale_count if profile else 0,
+        fast_delivery_count=profile.fast_delivery_count if profile else 0,
+        hit_rules=profile.hit_rules if profile else [],
+        hit_rule_labels=[
+            RULE_LABELS.get(k, k) for k in (profile.hit_rules if profile else [])
+        ],
+        claims_total=total,
+        claims_page=page,
+        claims_page_size=page_size,
+        claims=items,
     )

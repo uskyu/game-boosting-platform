@@ -187,6 +187,12 @@ const activeTabLabel = computed(() => {
   return '数据看板'
 })
 
+// 一级分组是否包含当前激活的二级模块：用于给分组标题加高亮，
+// 让管理员一眼看出"我在哪个大区"，而不是只在二级项上有个浅色块。
+function groupContainsActive(group) {
+  return group.tabs.some((tab) => tab.key === activeTab.value)
+}
+
 // 按 isAdmin 过滤后的分组（共享模块对普通运营也可见）
 const visibleTabGroups = computed(() =>
   ADMIN_TAB_GROUPS.map((group) => ({
@@ -233,11 +239,9 @@ const adjustMessage = ref({ type: '', text: '' })
 // 弹窗：assign（派单）/ reject（驳回提现）/ mark-paid（标记已打款）
 const modal = ref(null)
 
-const dashboardStats = computed(() => [
-  { label: '待审核', value: ordersOverview.value.pendingReview },
-  { label: '派单', value: ordersOverview.value.total },
-  { label: '游戏', value: gamesStore.adminGames.length },
-])
+// 顶部概览条已移除（老板 2026-12-12：太占位置、和页面内容重复）。
+// 待审核/派单/游戏三个数字在「数据看板」里有完整版本，各业务页自己也有
+// 更精确的计数，这里不再重复渲染。
 
 function messageClass(type) {
   if (type === 'success') return 'message-success'
@@ -1368,22 +1372,10 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="page-shell space-y-6">
-    <!-- 顶部概览：标题 + 统计 + 刷新（刷新从导航栏移到标题行，不再和 23 个模块抢宽度） -->
-    <section class="admin-overview surface-card">
-      <div class="min-w-0">
-        <p class="eyebrow">运营管理台</p>
-        <h1 class="mt-0.5 text-lg font-semibold text-ink-1">{{ activeTabLabel }}</h1>
-      </div>
-      <div class="admin-overview__stats">
-        <article v-for="item in dashboardStats" :key="item.label" class="admin-overview__stat">
-          <strong>{{ item.value }}</strong><span>{{ item.label }}</span>
-        </article>
-      </div>
-      <button class="btn-secondary shrink-0 !px-4 !py-2" @click="refreshDashboard">刷新</button>
-    </section>
-
-    <div v-if="message.text" :class="messageClass(message.type)">{{ message.text }}</div>
+  <div class="page-shell admin-shell">
+    <!-- 顶部条已移除：原来一整块「模块名 + 3 个统计 + 刷新」占满一行且与页面内容重复。
+         现在统计与刷新收进各页面自己的工具条，模块名由左侧导航高亮表达。 -->
+    <div v-if="message.text" :class="messageClass(message.type)" class="!text-xs">{{ message.text }}</div>
 
     <div class="admin-console">
       <!-- ── 桌面侧栏（lg+）：分组 + 组内子模块 ── -->
@@ -1393,6 +1385,7 @@ onMounted(async () => {
             <button
               type="button"
               class="admin-console__group-head"
+              :class="{ 'admin-console__group-head--active': groupContainsActive(group) }"
               :aria-expanded="openGroups.has(group.key) ? 'true' : 'false'"
               @click="toggleGroup(group.key)"
             >
