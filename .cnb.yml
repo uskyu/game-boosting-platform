@@ -1,13 +1,11 @@
 main:
   push:
-    - name: diag-pwd
+    - name: diag-toolchain
       runner:
         tags: cnb:arch:amd64
         cpus: 4
-      docker:
-        image: cnbcool/default-build-env:latest
       services:
         - docker
       stages:
-        - name: show-pwd
-          script: pwd && ls -la
+        - name: tools
+          script: for t in python3 python node npm docker; do printf '%-8s ' $t; command -v $t || echo MISSING; done
