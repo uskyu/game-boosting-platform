@@ -45,7 +45,9 @@ main:
             export SECRET_KEY=ci-test-secret-key
             export DEEPSEEK_API_KEY=ci-placeholder
             export MYSQL_ROOT_PASSWORD=rootpassword
-            cd backend && python -m pytest -q --no-header
+            cd backend
+            python -m alembic upgrade head
+            python -m pytest -q --no-header
         - name: 前端构建与测试
           image: node:20-alpine
           timeout: 20m
